@@ -12,6 +12,10 @@
 # 4. archives the version in PUBLISH_DIR/versions/VERSION (its install.sh
 #    downloads the archived bundle, so old versions keep working)
 #
+# Run it as your normal user. If PUBLISH_DIR isn't writable (e.g. root-owned
+# because a container serves it), it builds as you and uses sudo only for the
+# changes in PUBLISH_DIR.
+#
 # Example on the server:
 #   git pull && ./publish.sh /var/www/setups.astervista.com/zsh
 set -eu
@@ -36,10 +40,23 @@ done
 case $PUB in
 	''|/) echo "refusing to publish into '$PUB'" >&2; exit 1 ;;
 esac
-mkdir -p "$PUB/versions"
-PUB=$(cd "$PUB" && pwd)
+case $PUB in /*) ;; *) PUB=$(pwd)/$PUB ;; esac
 
 ROOT=$(cd "$(dirname "$0")" && pwd)
+
+# If the publish folder isn't writable (e.g. owned by root because a container
+# serves it), build as you and use sudo only for the changes in that folder.
+AS=""
+_p=$PUB
+while [ ! -e "$_p" ]; do _p=$(dirname "$_p"); done
+if [ "$(id -u)" != 0 ] && { [ ! -w "$_p" ] || { [ -d "$PUB/versions" ] && [ ! -w "$PUB/versions" ]; }; }; then
+	command -v sudo >/dev/null 2>&1 || { echo "$PUB isn't writable and sudo isn't available" >&2; exit 1; }
+	AS=sudo
+	echo "$PUB needs root: sudo is used for the file changes there"
+	sudo -v || exit 1
+fi
+$AS mkdir -p "$PUB/versions"
+
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT INT TERM
 
@@ -56,24 +73,30 @@ if [ -e "$PUB/versions/$VERSION" ]; then
 	fi
 fi
 
+# Everything published must be readable by the web server (any user).
+chmod -R a+rX "$STAGE/out"
+
 # Archive first, so the new top-level install.sh never points at a missing file.
-rm -rf "$PUB/versions/.$VERSION.tmp"
-cp -R "$STAGE/out/versions/$VERSION" "$PUB/versions/.$VERSION.tmp"
-rm -rf "$PUB/versions/$VERSION"
-mv "$PUB/versions/.$VERSION.tmp" "$PUB/versions/$VERSION"
-date -u +%Y-%m-%d >"$PUB/versions/$VERSION/PUBLISHED"
+date -u +%Y-%m-%d >"$STAGE/out/versions/$VERSION/PUBLISHED"
+chmod a+r "$STAGE/out/versions/$VERSION/PUBLISHED"
+$AS rm -rf "$PUB/versions/.$VERSION.tmp"
+$AS cp -R "$STAGE/out/versions/$VERSION" "$PUB/versions/.$VERSION.tmp"
+$AS rm -rf "$PUB/versions/$VERSION"
+$AS mv "$PUB/versions/.$VERSION.tmp" "$PUB/versions/$VERSION"
+$AS chmod -R a+rX "$PUB/versions/$VERSION"
 
 # Replace the published files: new ones first, then remove the old leftovers.
 for f in "$STAGE/out"/*; do
 	[ -f "$f" ] || continue
-	cp "$f" "$PUB/.$(basename "$f").tmp"
-	mv "$PUB/.$(basename "$f").tmp" "$PUB/$(basename "$f")"
+	$AS cp "$f" "$PUB/.$(basename "$f").tmp"
+	$AS chmod a+r "$PUB/.$(basename "$f").tmp"
+	$AS mv "$PUB/.$(basename "$f").tmp" "$PUB/$(basename "$f")"
 done
 for f in "$PUB"/* "$PUB"/.[!.]*; do
 	[ -e "$f" ] || continue
 	name=$(basename "$f")
 	[ "$name" = versions ] && continue
-	[ -e "$STAGE/out/$name" ] || rm -rf "$f"
+	[ -e "$STAGE/out/$name" ] || $AS rm -rf "$f"
 done
 
 # versions/index.html: every archived version, newest first, as a terminal window.
@@ -115,9 +138,13 @@ HTML
 	echo "<span class=\"ps\">\$</span> <span class=\"cmd\">cd <a href=\"../\">..</a></span>"
 	echo "<span class=\"ps\">\$</span> <span class=\"cur\"></span></pre>"
 	echo "</div></body></html>"
-} >"$PUB/versions/.index.html.tmp"
-mv "$PUB/versions/.index.html.tmp" "$PUB/versions/index.html"
+} >"$STAGE/versions-index.html"
+chmod a+r "$STAGE/versions-index.html"
+$AS cp "$STAGE/versions-index.html" "$PUB/versions/.index.html.tmp"
+$AS mv "$PUB/versions/.index.html.tmp" "$PUB/versions/index.html"
 
 echo "Published $VERSION to $PUB"
-echo "  current:  $(ls "$PUB" | grep -v '^versions$' | tr '\n' ' ')"
+_cur=""
+for f in "$PUB"/*; do [ "$(basename "$f")" = versions ] || _cur="$_cur $(basename "$f")"; done
+echo "  current: $_cur"
 echo "  archived: versions/$VERSION ($(ls -d "$PUB/versions"/*/ | wc -l | tr -d ' ') versions kept, index updated)"

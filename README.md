@@ -81,6 +81,8 @@ git pull
 ./publish.sh /path/served/at/zsh        # optional: --url https://setups.astervista.com/zsh
 ```
 
+Run it as your normal user. If the publish folder isn't writable (for example root-owned because a container serves it), it builds as you and uses `sudo` only for the changes in that folder; files there end up owned by root and readable by everyone. `sudo ./publish.sh …` works too, as long as `glow` is in sudo's PATH (`/usr/bin` or `/usr/local/bin`).
+
 `publish.sh` builds the current commit, then in the publish folder:
 
 1. archives the version in `versions/VERSION/` (`install.sh`, `readme`, `readme.md`, the bundle). The archived `install.sh` downloads its bundle from `BASE_URL/versions/VERSION/`, so `curl -fsSL BASE_URL/versions/VERSION/install.sh | sh` keeps installing exactly that version

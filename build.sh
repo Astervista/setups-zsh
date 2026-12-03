@@ -41,6 +41,9 @@ done
 
 # ------------------------------------------------------------------ version
 
+# Works even when run with sudo on a repo owned by another user.
+git() { command git -c safe.directory="$ROOT" "$@"; }
+
 git rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git repository" >&2; exit 1; }
 git rev-parse HEAD >/dev/null 2>&1 || { echo "no commits yet: commit first" >&2; exit 1; }
 VERSION=$(tr -d ' \t\r\n' <VERSION 2>/dev/null || true)
