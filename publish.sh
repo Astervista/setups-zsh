@@ -13,7 +13,7 @@
 #    downloads the archived bundle, so old versions keep working)
 #
 # Example on the server:
-#   git pull && ./publish.sh /var/www/configs.astervista.com/zsh
+#   git pull && ./publish.sh /var/www/setups.astervista.com/zsh
 set -eu
 
 usage() { echo "usage: $0 PUBLISH_DIR [--url BASE_URL] [--allow-dirty] [--force]" >&2; exit 2; }

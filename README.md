@@ -3,7 +3,7 @@
 A zsh + Neovim setup that installs with one command:
 
 ```sh
-curl -fsSL https://configs.astervista.com/zsh/install.sh | sh
+curl -fsSL https://setups.astervista.com/zsh/install.sh | sh
 ```
 
 Options go after `sh -s --`, for example `curl -fsSL …/install.sh | sh -s -- --yes --no-nvim`.
@@ -78,7 +78,7 @@ Builds refuse uncommitted changes (`--allow-dirty` makes a `-dirty` test build),
 
 ```sh
 git pull
-./publish.sh /path/served/at/zsh        # optional: --url https://configs.astervista.com/zsh
+./publish.sh /path/served/at/zsh        # optional: --url https://setups.astervista.com/zsh
 ```
 
 `publish.sh` builds the current commit, then in the publish folder:
@@ -88,6 +88,6 @@ git pull
 
 Every `install.sh` contains its bundle's file name and SHA-256 and refuses a bundle that doesn't match.
 
-The build needs git, tar, gzip, sed, awk, sha256sum (or shasum) and [glow](https://github.com/charmbracelet/glow), which compiles `src/readme.md` into the coloured terminal `readme` (`curl -fsSL https://configs.astervista.com/zsh/readme`).
+The build needs git, tar, gzip, sed, awk, sha256sum (or shasum) and [glow](https://github.com/charmbracelet/glow), which compiles `src/readme.md` into the coloured terminal `readme` (`curl -fsSL https://setups.astervista.com/zsh/readme`).
 
 To test without publishing: `./build.sh --allow-dirty && sh dist/install.sh --from dist/bundle-*.tar.gz`.

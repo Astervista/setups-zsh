@@ -16,7 +16,7 @@
 # Needs: git, tar, gzip, sed, awk, sha256sum or shasum, and glow for the readme.
 set -eu
 
-URL=https://configs.astervista.com/zsh
+URL=https://setups.astervista.com/zsh
 OUT=dist
 ALLOW_DIRTY=0
 
