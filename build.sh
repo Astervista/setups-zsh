@@ -100,16 +100,22 @@ $(cat src/web/style.css)
 </style>"
 
 # glow_ansi STYLE FILE: Markdown rendered for the terminal, without glow's
-# full-width padding of coloured spaces. (glow reads stdin when it isn't a
-# terminal, hence </dev/null.)
+# full-width padding of coloured spaces. The Markdown goes in on stdin, so it
+# works with any glow install (a snap-packaged glow can't read files in /tmp).
+# Stops the build if glow fails or prints nothing.
 glow_ansi() {
-	CLICOLOR_FORCE=1 glow -s "$1" -w 88 "$2" </dev/null |
-		awk '{
-			while (sub(/\033\[[0-9;]*m *\033\[m[ \t]*$/, "")) {}
-			gsub(/\033\[[0-9;]*m\033\[m/, "")
-			sub(/[ \t]+$/, "")
-			print
-		}'
+	if ! CLICOLOR_FORCE=1 glow -s "$1" -w 88 - <"$2" >"$BUILD/glow.out" 2>"$BUILD/glow.err" ||
+		[ ! -s "$BUILD/glow.out" ]; then
+		echo "glow failed to render $2 (glow: $(command -v glow), $(glow --version 2>&1 | head -n 1)):" >&2
+		cat "$BUILD/glow.err" >&2
+		exit 1
+	fi
+	awk '{
+		while (sub(/\033\[[0-9;]*m *\033\[m[ \t]*$/, "")) {}
+		gsub(/\033\[[0-9;]*m\033\[m/, "")
+		sub(/[ \t]+$/, "")
+		print
+	}' "$BUILD/glow.out"
 }
 
 render() {
