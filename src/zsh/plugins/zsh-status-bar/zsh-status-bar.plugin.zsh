@@ -14,7 +14,8 @@ zmodload zsh/datetime 2>/dev/null
 typeset -gi _zsb_shown=0 _zsb_r0=1 _zsb_c0=1 _zsb_maxrow=0 _zsb_busy=0 _zsb_tick_fd=0
 typeset -gi _zsb_need_sync=1 _zsb_running=0 _zsb_git_fd=0 _zsb_exit=-1
 typeset -gF _zsb_start=0 _zsb_dur=-1
-typeset -g _zsb_end= _zsb_git=
+typeset -g _zsb_end= _zsb_git_state=
+typeset -ga _zsb_git=()
 
 # ---------------------------------------------------------------- data
 
@@ -73,19 +74,21 @@ function _zsb_git_done() {
 			('? '*) (( untracked++ )) ;;
 		esac
 	done
-	if [[ -z $head ]]; then
-		_zsb_git=
-	else
+	_zsb_git=() _zsb_git_state=
+	if [[ -n $head ]]; then
 		[[ $head == '(detached)' ]] && head="@${oid[1,7]}"
-		local s="%F{114}⎇ $head%f"
-		(( ahead ))     && s+=" %F{117}↑$ahead%f"
-		(( behind ))    && s+=" %F{117}↓$behind%f"
-		(( conflicts )) && s+=" %F{203}!$conflicts%f"
-		(( staged ))    && s+=" %F{114}+$staged%f"
-		(( changed ))   && s+=" %F{179}~$changed%f"
-		(( untracked )) && s+=" %F{245}?$untracked%f"
-		(( !conflicts && !staged && !changed && !untracked )) && s+=" %F{114}✓%f"
-		_zsb_git=$s
+		# Parts as "colour text"; the block's background depends on the state.
+		_zsb_git=("255 $head")
+		(( ahead ))     && _zsb_git+=("159 ↑$ahead")
+		(( behind ))    && _zsb_git+=("159 ↓$behind")
+		(( conflicts )) && _zsb_git+=("224 !$conflicts")
+		(( staged ))    && _zsb_git+=("157 +$staged")
+		(( changed ))   && _zsb_git+=("230 ~$changed")
+		(( untracked )) && _zsb_git+=("252 ?$untracked")
+		if (( conflicts )); then _zsb_git_state=conflict
+		elif (( staged || changed || untracked )); then _zsb_git_state=dirty
+		else _zsb_git_state=clean; _zsb_git+=("157 ✓")
+		fi
 	fi
 	_zsb_busy=1
 	_zsb_update 0
@@ -103,65 +106,119 @@ function _zsb_fmt_dur() {
 	fi
 }
 
-# Build the bar for the current width. REPLY = escape sequence string.
+# ---------------------------------------------------------------- look
+#
+# The bar is a row of blocks, each with its own background, like Neovim's
+# status line. Stronger colours for what matters more: a failed command is
+# bright red, the folder is blue, git is green (clean), amber (changes) or red
+# (conflicts); identity, duration and end time stay quiet.
+# Colours are 256-colour numbers: "background foreground".
+typeset -gA ZSB_COLORS
+: ${ZSB_COLORS[bar]:="235 250"}          # empty part of the bar
+: ${ZSB_COLORS[ident]:="238 252"}        # user@host or its label
+: ${ZSB_COLORS[ident_root]:="160 255"}   # ... when root
+: ${ZSB_COLORS[dir]:="31 255"}           # current folder
+: ${ZSB_COLORS[git_clean]:="22 255"}
+: ${ZSB_COLORS[git_dirty]:="94 255"}
+: ${ZSB_COLORS[git_conflict]:="124 255"}
+: ${ZSB_COLORS[jobs]:="54 255"}          # background jobs
+: ${ZSB_COLORS[ok]:="237 114"}           # last command succeeded
+: ${ZSB_COLORS[fail]:="160 255"}         # last command failed
+: ${ZSB_COLORS[dur]:="237 250"}          # duration
+: ${ZSB_COLORS[dur_long]:="136 232"}     # duration of 5 s or more
+: ${ZSB_COLORS[ended]:="236 244"}        # when it ended
+
+# Build the bar for the current width. REPLY = the escape sequence string.
+# Blocks are drawn with raw colour codes (no zsh prompt expansion: turning bold
+# off there resets every attribute, background included).
 function _zsb_render() {
 	emulate -L zsh
 	local -i width=$(( COLUMNS - 1 ))
-	local dir git=$_zsb_git
-	local -a right
+	local e=$'\e'
+	# Blocks: side, priority (lower = dropped first when space runs out), colours,
+	# bold, text. Rich text (git) is a list of "fg text" parts.
+	local -a side prio col bold text
+	function _zsb_block() { side+=($1) prio+=($2) col+=("$ZSB_COLORS[$3]") bold+=($4) text+=("$5") }
+
+	local id=${_zsb_names[$_zsb_id]:-$_zsb_id} idcol=ident
+	(( EUID == 0 )) && idcol=ident_root
+	_zsb_block L 3 $idcol 0 "$id"
+	_zsb_block L 9 dir 1 "${(%):-%~}"
+	if [[ -n $_zsb_git_state ]]; then
+		_zsb_block L 6 git_$_zsb_git_state 1 $'\x01git'
+	fi
 	local -i njobs=${#jobstates}
-	(( njobs )) && right+=("%F{141}⚙ $njobs job$( (( njobs > 1 )) && print s)%f")
+	(( njobs )) && _zsb_block R 7 jobs 1 "$njobs job$( (( njobs > 1 )) && print s)"
 	if (( _zsb_exit >= 0 )); then
 		if (( _zsb_exit == 0 )); then
-			right+=("%F{114}✔ 0%f")
+			_zsb_block R 5 ok 1 "✔ 0"
 		else
 			local sig=
 			(( _zsb_exit > 128 && _zsb_exit - 127 <= ${#signals} )) && sig=" ${signals[_zsb_exit - 127]}"
-			right+=("%F{203}✘ $_zsb_exit$sig%f")
+			_zsb_block R 8 fail 1 "✘ $_zsb_exit$sig"
 		fi
 		_zsb_fmt_dur $_zsb_dur
-		if (( _zsb_dur >= 5 )); then right+=("%F{179}$REPLY%f"); else right+=("$REPLY"); fi
-		right+=("ended $_zsb_end")
+		if (( _zsb_dur >= 5 )); then _zsb_block R 4 dur_long 1 "$REPLY"; else _zsb_block R 2 dur 0 "$REPLY"; fi
+		_zsb_block R 1 ended 0 "ended $_zsb_end"
 	fi
 
-	# Measure without colour codes.
-	local sep=' │ ' rtext lw rw
-	rtext=${(pj: │ :)right}
-	local plain_r=${(S)rtext//\%F\{<->\}} ; plain_r=${plain_r//\%f}
-	local plain_g=${(S)git//\%F\{<->\}} ; plain_g=${plain_g//\%f}
-	dir=${(%):-%~}
-	rw=${(m)#plain_r}
-	local ident=${_zsb_names[$_zsb_id]:-$_zsb_id}
-	local -i iw=$(( ${(m)#ident} + 3 ))
-	# Fit: shorten the folder from the left, then drop the git part, the right side, the name.
-	local -i avail=$(( width - 2 - iw - rw - (rw ? 3 : 0) - (${#plain_g} ? ${(m)#plain_g} + 3 : 0) ))
-	if (( avail < 8 && ${#plain_g} )); then
-		git= plain_g=
-		avail=$(( width - 2 - iw - rw - (rw ? 3 : 0) ))
-	fi
-	if (( avail < 8 && rw )); then
-		rtext= plain_r= rw=0
-		avail=$(( width - 2 - iw ))
-	fi
-	if (( avail < 8 )); then
-		ident= iw=0
-		avail=$(( width - 2 ))
-	fi
-	if (( ${(m)#dir} > avail )); then
-		dir="…${dir[-$(( avail > 1 ? avail - 1 : 1 )),-1]}"
-	fi
-	local left="%F{75}%B${dir//\%/%%}%b%f"
-	[[ -n $git ]] && left+=" %F{240}│%f $git"
-	local plain_l="$dir${plain_g:+ │ $plain_g}"
-	if [[ -n $ident ]]; then
-		local icol=180
-		(( EUID == 0 )) && icol=203   # root in red
-		left="%F{$icol}${ident//\%/%%}%f %F{240}│%f $left"
-		plain_l="$ident │ $plain_l"
-	fi
-	local -i pad=$(( width - 2 - ${(m)#plain_l} - rw ))
-	(( pad < 1 )) && pad=1
-	REPLY=$'\e[0m\e[48;5;236m\e[38;5;250m\e[2K '"${(%)left}"$'\e[48;5;236m\e[38;5;250m'"${(l:pad:: :)}${(%)rtext}"$'\e[0m'
+	# Width of each block: text plus one space each side.
+	local -a w
+	local -i i n=${#text} total=0
+	local gitplain=${(j: :)${_zsb_git[@]#* }}
+	for (( i = 1; i <= n; i++ )); do
+		if [[ ${text[i]} == $'\x01git' ]]; then w+=($(( ${(m)#gitplain} + 2 ))); else w+=($(( ${(m)#text[i]} + 2 ))); fi
+		(( total += w[i] ))
+	done
+	# Drop the least important blocks until it fits (never the folder).
+	local -i p lowest
+	while (( total > width )); do
+		lowest=0
+		for (( i = 1; i <= n; i++ )); do
+			(( w[i] == 0 || prio[i] == 9 )) && continue
+			(( lowest == 0 || prio[i] < prio[lowest] )) && lowest=$i
+		done
+		(( lowest == 0 )) && break
+		(( total -= w[lowest] )); w[lowest]=0
+	done
+	# Still too wide: shorten the folder from the left.
+	for (( i = 1; i <= n; i++ )); do
+		if (( prio[i] == 9 && total > width )); then
+			local d=${text[i]}
+			local -i keep=$(( ${(m)#d} - (total - width) - 1 ))
+			(( keep < 1 )) && keep=1
+			text[i]="…${d[-keep,-1]}"
+			(( total -= w[i] )); w[i]=$(( ${(m)#text[i]} + 2 )); (( total += w[i] ))
+		fi
+	done
+
+	local left= right= block b f part
+	local -a c
+	for (( i = 1; i <= n; i++ )); do
+		(( w[i] )) || continue
+		c=(${=col[i]}); b=${c[1]} f=${c[2]}
+		block="${e}[48;5;${b}m${e}[38;5;${f}m"
+		(( bold[i] )) && block+="${e}[1m"
+		if [[ ${text[i]} == $'\x01git' ]]; then
+			block+=" "
+			local -i first=1
+			for part in $_zsb_git; do
+				(( first )) || block+=" "
+				first=0
+				block+="${e}[38;5;${part%% *}m${part#* }"
+			done
+			block+=" "
+		else
+			block+=" ${text[i]} "
+		fi
+		block+="${e}[22m"
+		if [[ ${side[i]} == L ]]; then left+=$block; else right+=$block; fi
+	done
+	c=(${=ZSB_COLORS[bar]})
+	local -i pad=$(( width - total ))
+	(( pad < 0 )) && pad=0
+	REPLY="${e}[0m$left${e}[48;5;${c[1]}m${e}[38;5;${c[2]}m${(l:pad:: :)}$right${e}[0m"
+	unfunction _zsb_block
 }
 
 # ---------------------------------------------------------------- user@host name
@@ -182,7 +239,7 @@ function _zsb_save_names() {
 	mkdir -p ${_zsb_names_file:h}
 	local key
 	{
-		print -r -- "# user@host<TAB>label, managed by: statusbar-name"
+		print -r -- "# user@host<TAB>label, managed by: shellkit name"
 		for key in ${(ko)_zsb_names}; do
 			print -r -- "$key"$'\t'"$_zsb_names[$key]"
 		done
@@ -190,41 +247,6 @@ function _zsb_save_names() {
 }
 
 typeset -g _zsb_id="${USER:-$(id -un)}@${HOST%%.*}"
-
-# statusbar-name                     show the current name
-# statusbar-name LABEL               set a label for this user@host
-# statusbar-name -for USER@HOST LABEL  set a label for another user@host
-# statusbar-name -reset [USER@HOST]  go back to showing user@host
-# statusbar-name -list               list all labels
-function statusbar-name() {
-	emulate -L zsh
-	_zsb_load_names
-	local id=$_zsb_id
-	case $1 in
-		('')
-			print -r -- "$id -> ${_zsb_names[$id]:-$id}" ;;
-		(-l|-list|--list)
-			local key
-			(( ${#_zsb_names} )) || { print "No labels set."; return }
-			for key in ${(ko)_zsb_names}; do print -r -- "$key -> $_zsb_names[$key]"; done ;;
-		(-r|-reset|--reset)
-			local target=${2:-$id}
-			unset "_zsb_names[$target]"
-			_zsb_save_names
-			print -r -- "$target -> $target" ;;
-		(-f|-for|--for)
-			[[ $2 == *@* && -n $3 ]] || { print -u2 "usage: statusbar-name -for USER@HOST LABEL"; return 1 }
-			_zsb_names[$2]="${*[3,-1]}"
-			_zsb_save_names
-			print -r -- "$2 -> ${_zsb_names[$2]}" ;;
-		(-h|-help|--help)
-			print "usage: statusbar-name [LABEL | -for USER@HOST LABEL | -reset [USER@HOST] | -list]" ;;
-		(*)
-			_zsb_names[$id]="$*"
-			_zsb_save_names
-			print -r -- "$id -> $*" ;;
-	esac
-}
 
 _zsb_load_names
 

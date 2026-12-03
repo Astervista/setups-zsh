@@ -23,14 +23,16 @@ curl -fsSL @BASE_URL@/install.sh | sh -s -- --yes
 | **Ctrl+R** | History search (atuin + fzf). Ctrl+R again: all → folder → session → host. Ctrl+S: only commands that succeeded |
 | **Ctrl+T / Alt+C** | Pick a file / jump into a folder |
 | **Tab** | Completion in an fzf menu |
-| **Status bar** | Last row while at the prompt: user@host, folder, git status, jobs, exit code, duration, end time |
+| **Status bar** | Last row while at the prompt, in coloured blocks: user@host (or a name you choose), folder, git status, jobs, exit code, duration, end time |
+| **Prompt** | `✪ ➜  folder`: arrow red after a failed command, git status is in the status bar. The symbol is chosen at install or with `shellkit symbol` (stars, flowers, emoji, your own or none) |
 | **Extras** | Suggestions while typing, syntax colours, coloured man pages, `vi` / `vim` open Neovim |
 
-Name shown in the status bar:
+Change the status bar name and the prompt symbol any time with **shellkit**:
 
-- `statusbar-name "My laptop"`: label for this user@host
-- `statusbar-name -for user@host LABEL`: label for another one
-- `statusbar-name -list`, `statusbar-name -reset`
+- `shellkit`: menu
+- `shellkit name "My laptop"`: status bar name for this user@host (`-for user@host NAME`, `-reset`, `-list`)
+- `shellkit symbol ✿`: symbol before the prompt arrow (`shellkit symbol` shows the choices, `none` removes it)
+- `shellkit prompt on` / `off`: the kit's prompt or your own
 
 ## What you get in Neovim (LazyVim)
 
@@ -51,12 +53,15 @@ Name shown in the status bar:
 | **--no-nvim** | Leave Neovim alone |
 | **--omz**, **--no-omz** | Install oh-my-zsh if missing, or don't (default: ask) |
 | **--chsh** | Make zsh the login shell |
+| **--prompt**, **--no-prompt** | Use the kit's prompt, or keep yours (default: ask) |
+| **--symbol S** | Symbol before the prompt arrow, e.g. `--symbol ✪` (`none` for none) |
 | **--uninstall** | Remove the kit |
 | **--help** | Everything else |
 
 ## Settings
 
 - `~/.config/astervista-shell/config.zsh`: turn pieces off, e.g. `shellkit_disable=(mouse status-bar)`. Pieces: fzf-tab, shift-select, mouse, atuin, status-bar, autosuggestions, syntax-highlighting, highlight-colors, manpager, vim-aliases
+- the same file holds what `shellkit` sets (`shellkit_prompt_symbol`, `shellkit_prompt`), plus `shellkit_prompt_symbol_color=yellow`; status bar colours: `ZSB_COLORS[dir]="31 255"` (background, foreground, 256-colour numbers)
 - `~/.config/nvim/lua/plugins/colors.lua`: background and accent colour per mode
 - `~/.config/nvim/lua/plugins/key-panel.lua`: panel width and colours
 

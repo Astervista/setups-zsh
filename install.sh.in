@@ -33,6 +33,9 @@ OMZ=""       # 1 = install oh-my-zsh if missing, 0 = don't
 CHSH=""      # 1 = make zsh the login shell
 FROM=""      # local bundle (.tar.gz) instead of downloading
 UNINSTALL=0
+PROMPT_CHOICE="" # 1 = use the kit's prompt, 0 = keep your own
+SYMBOL=""        # symbol before the prompt arrow
+SYMBOL_SET=0
 
 usage() {
 	cat <<EOF
@@ -48,6 +51,9 @@ Usage: install.sh [options]
   --no-nerd-font     replace icons with plain text (default)
   --omz / --no-omz   install oh-my-zsh if it's missing / don't (default: ask)
   --chsh / --no-chsh make zsh your login shell / don't (default: ask)
+  --prompt / --no-prompt
+                     use the kit's prompt (➜ folder, git in the status bar) / keep yours
+  --symbol SYMBOL    symbol before the prompt arrow, e.g. --symbol ✪ (none: --symbol none)
   --from FILE        use a local bundle .tar.gz instead of downloading it
   --uninstall        remove the kit (programs installed with it are kept)
   --help             show this help
@@ -71,6 +77,10 @@ while [ $# -gt 0 ]; do
 		--no-omz) OMZ=0 ;;
 		--chsh) CHSH=1 ;;
 		--no-chsh) CHSH=0 ;;
+		--prompt) PROMPT_CHOICE=1 ;;
+		--no-prompt) PROMPT_CHOICE=0 ;;
+		--symbol) SYMBOL=${2-}; SYMBOL_SET=1; shift ;;
+		--symbol=*) SYMBOL=${1#--symbol=}; SYMBOL_SET=1 ;;
 		--from) FROM=${2:-}; shift ;;
 		--from=*) FROM=${1#--from=} ;;
 		--uninstall) UNINSTALL=1 ;;
@@ -580,6 +590,7 @@ for _repo in jirutka/zsh-shift-select Aloxaf/fzf-tab zsh-users/zsh-autosuggestio
 done
 ok "plugins: zsh-shift-select, fzf-tab, zsh-autosuggestions, zsh-syntax-highlighting"
 
+
 # oh-my-zsh: if its custom plugins folder has copies of the kit's plugins,
 # point them at the kit's files so updates reach them.
 INSTALLED_OMZ=0
@@ -659,6 +670,73 @@ if have atuin; then
 		fi
 		state_set atuin_imported 1
 	fi
+fi
+
+# ------------------------------------------------------------------ prompt
+
+# Settings in config.zsh that the installer manages (the rest of the file is yours).
+conf_get() { [ -f "$CONF/config.zsh" ] && sed -n "s/^$1='\(.*\)'\$/\1/p" "$CONF/config.zsh" | tail -n 1; }
+conf_set() { # KEY VALUE
+	_v=$(printf '%s' "$2" | sed "s/'/'\\\\''/g")
+	if grep -q "^$1=" "$CONF/config.zsh" 2>/dev/null; then
+		L="$1='$_v'" K="$1=" awk 'index($0, ENVIRON["K"]) == 1 { print ENVIRON["L"]; next } { print }' \
+			"$CONF/config.zsh" >"$CONF/config.zsh.tmp" && mv "$CONF/config.zsh.tmp" "$CONF/config.zsh"
+	else
+		printf "%s='%s'\n" "$1" "$_v" >>"$CONF/config.zsh"
+	fi
+}
+
+# Is another prompt already set up? Then the default is to keep it.
+own_prompt() {
+	[ -f "$ZSHRC" ] || return 1
+	_rc=$(strip_block "$ZSHRC")
+	printf '%s\n' "$_rc" | grep -Eq '^[[:space:]]*(PROMPT|PS1)=|starship init|p10k|powerlevel' && return 0
+	_theme=$(printf '%s\n' "$_rc" | sed -n 's/^[[:space:]]*ZSH_THEME=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' | tail -n 1)
+	[ -n "$_theme" ] && [ "$_theme" != robbyrussell ] && return 0
+	return 1
+}
+
+step "Prompt"
+_cur=$(conf_get shellkit_prompt)
+if [ -z "$PROMPT_CHOICE" ]; then
+	if [ -n "$_cur" ]; then _def=$_cur; elif own_prompt; then _def=0; else _def=1; fi
+	if [ "$_def" = 1 ]; then _d=y; else _d=n; fi
+	if ask_yn "Use the kit's prompt (➜ folder, like robbyrussell; git status moves to the status bar)" $_d; then
+		PROMPT_CHOICE=1
+	else
+		PROMPT_CHOICE=0
+	fi
+fi
+conf_set shellkit_prompt "$PROMPT_CHOICE"
+
+if [ "$PROMPT_CHOICE" = 1 ]; then
+	_cursym=$(conf_get shellkit_prompt_symbol)
+	if [ "$SYMBOL_SET" = 0 ]; then
+		SYMBOL=$_cursym
+		if [ -n "$TTY" ]; then
+			{
+				printf '    Symbol before the arrow:\n'
+				printf '      stars    1 ✪   2 ★   3 ☆   4 ✦   5 ✧   6 ✯   7 ✰   8 ✶   9 ✷\n'
+				printf '      flowers 10 ✿  11 ❀  12 ❁  13 ✾  14 ❃  15 ❋  16 ✽  17 ⚘  18 ❦\n'
+				printf '      other   19 ◆  20 ●  21 ♥  22 ☾  23 ⚡  24 λ  25 ❯  26 ⌘\n'
+				printf '      emoji   27 🌸  28 🌼  29 🌻  30 ⭐  31 🔥  32 🐚  33 🍀  34 🦋\n'
+				printf '              0 none   or type any other symbol\n'
+			} >/dev/tty
+			ask_str "Symbol" "${_cursym:-none}"
+			case $REPLY in
+				0|none|'') SYMBOL="" ;;
+				[0-9]|[0-9][0-9])
+					SYMBOL=$(echo "✪ ★ ☆ ✦ ✧ ✯ ✰ ✶ ✷ ✿ ❀ ❁ ✾ ❃ ❋ ✽ ⚘ ❦ ◆ ● ♥ ☾ ⚡ λ ❯ ⌘ 🌸 🌼 🌻 ⭐ 🔥 🐚 🍀 🦋" | awk -v n="$REPLY" '{ print $n }')
+					[ -n "$SYMBOL" ] || { warn "no symbol $REPLY: keeping ${_cursym:-none}"; SYMBOL=$_cursym; } ;;
+				*) SYMBOL=$REPLY ;;
+			esac
+		fi
+	fi
+	[ "$SYMBOL" = none ] && SYMBOL=""
+	conf_set shellkit_prompt_symbol "$SYMBOL"
+	ok "prompt: ${SYMBOL:+$SYMBOL }➜  folder"
+else
+	ok "keeping your prompt"
 fi
 
 # ------------------------------------------------------------------ neovim

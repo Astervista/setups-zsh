@@ -4,7 +4,8 @@
 # (for example by oh-my-zsh or your own .zshrc):
 #   fzf-tab, zsh-shift-select, zsh-mouse-select, atuin-fzf, zsh-status-bar,
 #   zsh-autosuggestions, zsh-syntax-highlighting
-# and sets: coloured man pages through bat, vi/vim -> nvim.
+# and sets: the prompt (if chosen at install), coloured man pages through bat,
+# vi/vim -> nvim.
 #
 # To turn pieces off, edit the config file next to the kit's settings:
 #   ${XDG_CONFIG_HOME:-~/.config}/<kit name>/config.zsh
@@ -70,6 +71,25 @@ if _shellkit_enabled status-bar && (( ! $+functions[_zsb_precmd] )); then
 	_shellkit_source $_shellkit_plugins/zsh-status-bar/zsh-status-bar.plugin.zsh
 fi
 
+# Prompt: the robbyrussell look (arrow green or red after the last command's
+# exit code, then the folder), without git, which the status bar shows. An
+# optional symbol goes before the arrow. On when shellkit_prompt=1 (set by the
+# installer or with: shellkit prompt on).
+typeset -ga _shellkit_symbols=(✪ ★ ☆ ✦ ✧ ✯ ✰ ✶ ✷ ✿ ❀ ❁ ✾ ❃ ❋ ✽ ⚘ ❦ ◆ ● ♥ ☾ ⚡ λ ❯ ⌘ 🌸 🌼 🌻 ⭐ 🔥 🐚 🍀 🦋)
+typeset -g _shellkit_own_prompt=$PROMPT
+function _shellkit_prompt() {
+	if [[ ${shellkit_prompt:-0} == 1 ]] && _shellkit_enabled prompt; then
+		local sym=""
+		[[ -n ${shellkit_prompt_symbol:-} ]] &&
+			sym="%F{${shellkit_prompt_symbol_color:-yellow}}${shellkit_prompt_symbol//\%/%%}%f "
+		PROMPT="${sym}%(?:%B%F{green}%1{➜%} :%B%F{red}%1{➜%} )%b%f %F{cyan}%c%f "
+	else
+		PROMPT=$_shellkit_own_prompt
+	fi
+}
+setopt prompt_subst
+_shellkit_prompt
+
 # Grey suggestions from history while typing.
 if _shellkit_enabled autosuggestions && (( ! $+functions[_zsh_autosuggest_start] )); then
 	_shellkit_source $_shellkit_vendor/zsh-autosuggestions/zsh-autosuggestions.plugin.zsh
@@ -117,4 +137,112 @@ if _shellkit_enabled vim-aliases && (( $+commands[nvim] )); then
 	export VISUAL=nvim
 fi
 
-unfunction _shellkit_source _shellkit_enabled
+unfunction _shellkit_source
+
+# ------------------------------------------------------------------ shellkit command
+#
+#   shellkit                         menu
+#   shellkit name [LABEL]            status-bar name for this user@host
+#   shellkit name -for USER@HOST LABEL | -reset [USER@HOST] | -list
+#   shellkit symbol [SYMBOL|none]    symbol before the prompt arrow
+#   shellkit prompt on|off           the kit's prompt or your own
+#
+# Choices are saved in the settings file (config.zsh) and the status bar's
+# names file, and apply at once.
+
+# Set KEY='VALUE' in the settings file, replacing an existing line.
+function _shellkit_conf_set() {
+	local f=$_shellkit_config v=${2//\'/\'\\\'\'}
+	mkdir -p ${f:h}; touch $f
+	local -a lines=("${(@f)$(<$f)}")
+	local -i i found=0
+	for (( i = 1; i <= ${#lines}; i++ )); do
+		if [[ ${lines[i]} == $1=* ]]; then lines[i]="$1='$v'"; found=1; fi
+	done
+	(( found )) || lines+=("$1='$v'")
+	print -rl -- "${lines[@]}" >$f
+	typeset -g $1=$2
+}
+
+function _shellkit_name() {
+	if (( ! $+functions[_zsb_load_names] )); then
+		print -u2 "shellkit: the status bar isn't loaded"; return 1
+	fi
+	_zsb_load_names
+	local id=$_zsb_id
+	case $1 in
+		('')
+			print -r -- "Status bar name for $id: ${_zsb_names[$id]:-$id}"
+			local label
+			read -r "label?New name (empty: keep, - : back to $id): "
+			[[ -z $label ]] && return 0
+			if [[ $label == - ]]; then unset "_zsb_names[$id]"; else _zsb_names[$id]=$label; fi ;;
+		(-l|-list|--list)
+			(( ${#_zsb_names} )) || { print "No names set."; return 0 }
+			local k; for k in ${(ko)_zsb_names}; do print -r -- "$k -> $_zsb_names[$k]"; done
+			return 0 ;;
+		(-r|-reset|--reset) unset "_zsb_names[${2:-$id}]" ;;
+		(-f|-for|--for)
+			[[ $2 == *@* && -n $3 ]] || { print -u2 "usage: shellkit name -for USER@HOST LABEL"; return 1 }
+			_zsb_names[$2]="${*[3,-1]}"; id=$2 ;;
+		(*) _zsb_names[$id]="$*" ;;
+	esac
+	_zsb_save_names
+	print -r -- "$id -> ${_zsb_names[$id]:-$id}"
+}
+
+function _shellkit_symbol() {
+	local sym=$1
+	if [[ -z $sym ]]; then
+		local -i i
+		print "Symbol before the prompt arrow (now: ${shellkit_prompt_symbol:-none}):"
+		for (( i = 1; i <= ${#_shellkit_symbols}; i++ )); do
+			printf '%4d %s ' $i ${_shellkit_symbols[i]}
+			(( i % 9 == 0 )) && print
+		done
+		print "\n   0 none   or type any other symbol"
+		read -r "sym?Symbol: "
+		[[ -z $sym ]] && return 0
+	fi
+	# A number picks from the list.
+	[[ $sym == <1-> ]] && (( sym <= ${#_shellkit_symbols} )) && sym=${_shellkit_symbols[sym]}
+	[[ $sym == (0|none) ]] && sym=""
+	_shellkit_conf_set shellkit_prompt_symbol "$sym"
+	[[ ${shellkit_prompt:-0} == 1 ]] || print "note: the kit's prompt is off (shellkit prompt on)"
+	_shellkit_prompt
+}
+
+function shellkit() {
+	emulate -L zsh
+	case $1 in
+		(name) shift; _shellkit_name "$@" ;;
+		(symbol) shift; _shellkit_symbol "$@" ;;
+		(prompt)
+			case $2 in
+				(on) _shellkit_conf_set shellkit_prompt 1 ;;
+				(off) _shellkit_conf_set shellkit_prompt 0 ;;
+				(*) print -u2 "usage: shellkit prompt on|off"; return 1 ;;
+			esac
+			_shellkit_prompt ;;
+		(help|-h|--help)
+			print "usage: shellkit [name [LABEL|-for USER@HOST LABEL|-reset [USER@HOST]|-list]"
+			print "                | symbol [SYMBOL|none] | prompt on|off]"
+			print "Settings: $_shellkit_config" ;;
+		('')
+			local c
+			print "shellkit $SHELLKIT_NAME $(<$SHELLKIT_HOME/VERSION 2>/dev/null)"
+			local name="(status bar off)" prm="your own"
+			(( $+functions[_zsb_load_names] )) && { _zsb_load_names; name=${_zsb_names[$_zsb_id]:-$_zsb_id} }
+			[[ ${shellkit_prompt:-0} == 1 ]] && prm="the kit's (➜ folder)"
+			print "  1  status bar name    $name"
+			print "  2  prompt symbol      ${shellkit_prompt_symbol:-none}"
+			print "  3  prompt             $prm"
+			read -r "c?Change [1-3, empty: nothing]: "
+			case $c in
+				(1) _shellkit_name ;;
+				(2) _shellkit_symbol ;;
+				(3) if [[ ${shellkit_prompt:-0} == 1 ]]; then shellkit prompt off; else shellkit prompt on; fi ;;
+			esac ;;
+		(*) print -u2 "shellkit: unknown command '$1' (shellkit help)"; return 1 ;;
+	esac
+}

@@ -11,7 +11,7 @@ Run `… | sh -s -- --help` for the full list.
 
 ## What it sets up
 
-**zsh** (works with or without oh-my-zsh, doesn't change your prompt):
+**zsh** (works with or without oh-my-zsh):
 
 | Piece | What it does |
 |---|---|
@@ -20,7 +20,8 @@ Run `… | sh -s -- --help` for the full list.
 | atuin-fzf | Ctrl+R: history from atuin in fzf. Ctrl+R inside cycles all / folder / session / host, Ctrl+S shows only successful commands |
 | fzf | Ctrl+T picks files, Alt+C jumps into a folder |
 | fzf-tab | Tab completion in an fzf menu |
-| zsh-status-bar | Bar on the last row while at the prompt: user@host (or a label set with `statusbar-name`), folder, git status, jobs, exit code, duration, end time |
+| zsh-status-bar | Bar on the last row while at the prompt, in coloured blocks (stronger colours for what matters more): user@host (or a name set with `shellkit name`), folder, git status, jobs, exit code, duration, end time |
+| prompt | Optional: the robbyrussell look (`➜ folder`, red arrow after a failed command) without git, which the status bar shows, with a symbol of your choice before the arrow (`shellkit symbol`). Asked at install; defaults to keeping any other prompt you have |
 | zsh-autosuggestions, zsh-syntax-highlighting | Grey suggestions while typing, coloured command line |
 | man pages | Coloured through bat |
 | vi / vim | Open Neovim |
