@@ -1,0 +1,740 @@
+#!/bin/sh
+# Shell kit installer: zsh (mouse, status bar, atuin + fzf history, fzf-tab, ...)
+# and Neovim (LazyVim with a mode-aware look and a key panel).
+#
+#   curl -fsSL @BASE_URL@/install.sh | sh
+#   curl -fsSL @BASE_URL@/install.sh | sh -s -- --help
+#
+# Safe to run again: it installs only what is missing or too old, updates the
+# kit's own files, and never overwrites files you have changed.
+
+set -u
+
+KIT_VERSION="@VERSION@"
+KIT_URL="${KIT_URL:-@BASE_URL@}"
+KIT_BUNDLE="bundle-@VERSION@.tar.gz"
+KIT_SHA256="@SHA256@"
+DEFAULT_NAME="astervista-shell"
+MARK="shell kit"
+
+MIN_FZF=0.60.0
+MIN_NVIM=0.12.0
+MIN_ATUIN=18.0.0
+MIN_TREESITTER=0.26.1
+
+# ------------------------------------------------------------------ options
+
+NAME=""
+ASSUME_YES=0
+DO_PACKAGES=1
+DO_NVIM=1
+NERD=""      # 1 = terminal font has Nerd Font icons
+OMZ=""       # 1 = install oh-my-zsh if missing, 0 = don't
+CHSH=""      # 1 = make zsh the login shell
+FROM=""      # local bundle (.tar.gz) instead of downloading
+UNINSTALL=0
+
+usage() {
+	cat <<EOF
+Shell kit installer, version $KIT_VERSION
+
+Usage: install.sh [options]
+
+  --name NAME        install name (default: $DEFAULT_NAME, or the existing install's)
+  --yes, -y          don't ask: accept the defaults
+  --no-packages      don't install or upgrade programs (fzf, atuin, neovim, ...)
+  --no-nvim          don't set up the Neovim configuration
+  --nerd-font        your terminal font has Nerd Font icons: keep LazyVim's icons
+  --no-nerd-font     replace icons with plain text (default)
+  --omz / --no-omz   install oh-my-zsh if it's missing / don't (default: ask)
+  --chsh / --no-chsh make zsh your login shell / don't (default: ask)
+  --from FILE        use a local bundle .tar.gz instead of downloading it
+  --uninstall        remove the kit (programs installed with it are kept)
+  --help             show this help
+
+Programs that are missing or too old are installed with your package manager
+(Homebrew, apt, dnf, pacman, zypper, apk) or, if it has no recent enough
+version, from the official release downloads into ~/.local/bin.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+	case $1 in
+		--name) NAME=${2:-}; shift ;;
+		--name=*) NAME=${1#--name=} ;;
+		-y|--yes) ASSUME_YES=1 ;;
+		--no-packages) DO_PACKAGES=0 ;;
+		--no-nvim) DO_NVIM=0 ;;
+		--nerd-font) NERD=1 ;;
+		--no-nerd-font) NERD=0 ;;
+		--omz) OMZ=1 ;;
+		--no-omz) OMZ=0 ;;
+		--chsh) CHSH=1 ;;
+		--no-chsh) CHSH=0 ;;
+		--from) FROM=${2:-}; shift ;;
+		--from=*) FROM=${1#--from=} ;;
+		--uninstall) UNINSTALL=1 ;;
+		-h|--help) usage; exit 0 ;;
+		--version) echo "$KIT_VERSION"; exit 0 ;;
+		*) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
+	esac
+	shift
+done
+
+# ------------------------------------------------------------------ output and questions
+
+if [ -t 1 ]; then
+	B=$(printf '\033[1m'); G=$(printf '\033[32m'); Y=$(printf '\033[33m'); R=$(printf '\033[31m'); N=$(printf '\033[0m')
+else
+	B='' G='' Y='' R='' N=''
+fi
+step() { printf '\n%s==> %s%s\n' "$B" "$*" "$N"; }
+info() { printf '    %s\n' "$*"; }
+ok() { printf '    %s✔%s %s\n' "$G" "$N" "$*"; }
+warn() { printf '    %s!%s %s\n' "$Y" "$N" "$*" >&2; WARNINGS=$((WARNINGS + 1)); }
+die() { printf '%serror:%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
+WARNINGS=0
+
+# Questions go to the terminal even when the script itself comes from a pipe.
+TTY=""
+if [ "$ASSUME_YES" -eq 0 ] && (exec </dev/tty) 2>/dev/null; then
+	TTY=/dev/tty
+fi
+
+# ask_yn QUESTION DEFAULT(y|n)
+ask_yn() {
+	if [ -z "$TTY" ]; then
+		[ "$2" = y ]
+		return
+	fi
+	if [ "$2" = y ]; then _p="[Y/n]"; else _p="[y/N]"; fi
+	printf '%s?%s %s %s ' "$B" "$N" "$1" "$_p" >/dev/tty
+	read -r _a </dev/tty || _a=""
+	case $_a in
+		[Yy]*) return 0 ;;
+		[Nn]*) return 1 ;;
+		*) [ "$2" = y ] ;;
+	esac
+}
+
+# ask_str QUESTION DEFAULT -> REPLY
+ask_str() {
+	REPLY=$2
+	[ -n "$TTY" ] || return 0
+	printf '%s?%s %s [%s] ' "$B" "$N" "$1" "$2" >/dev/tty
+	read -r _a </dev/tty || _a=""
+	[ -n "$_a" ] && REPLY=$_a
+	return 0
+}
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# Show paths under the home folder as ~/...
+p() { case $1 in "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf '%s' "$1" ;; esac; }
+
+# ------------------------------------------------------------------ platform
+
+OS=$(uname -s)
+case $(uname -m) in
+	x86_64|amd64) ARCH=x86_64 ;;
+	aarch64|arm64) ARCH=arm64 ;;
+	*) ARCH=$(uname -m) ;;
+esac
+LIBC=gnu
+if [ "$OS" = Linux ] && { ls /lib/ld-musl-* >/dev/null 2>&1 || ldd --version 2>&1 | grep -qi musl; }; then
+	LIBC=musl
+fi
+
+PM=""
+if [ "$OS" = Darwin ]; then
+	have brew && PM=brew
+else
+	for _pm in apt-get dnf pacman zypper apk yum; do
+		if have $_pm; then PM=$_pm; break; fi
+	done
+	[ "$PM" = yum ] && PM=dnf_yum
+fi
+
+if [ "$(id -u)" = 0 ]; then
+	SUDO=""
+elif have sudo; then
+	SUDO=sudo
+elif have doas; then
+	SUDO=doas
+else
+	SUDO=none
+fi
+
+LOCAL_BIN=$HOME/.local/bin
+XDG_CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}
+ZSHRC=${ZDOTDIR:-$HOME}/.zshrc
+export PATH="$LOCAL_BIN:$PATH"
+
+# ------------------------------------------------------------------ helpers
+
+fetch() { # URL OUTPUT
+	if have curl; then
+		curl -fsSL --retry 2 "$1" -o "$2"
+	elif have wget; then
+		wget -q "$1" -O "$2"
+	else
+		die "need curl or wget to download $1"
+	fi
+}
+
+# Latest release tag of a GitHub repo, without using the (rate-limited) API.
+latest_tag() {
+	have curl || return 1
+	curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" | sed 's|.*/tag/||'
+}
+
+version_ge() { # A >= B
+	awk -v a="$1" -v b="$2" 'BEGIN {
+		n = split(a, x, "."); m = split(b, y, "."); k = n > m ? n : m
+		for (i = 1; i <= k; i++) { p = x[i] + 0; q = y[i] + 0; if (p > q) exit 0; if (p < q) exit 1 }
+		exit 0 }'
+}
+
+tool_version() {
+	case $1 in
+		fzf) fzf --version 2>/dev/null | awk 'NR==1 {print $1}' ;;
+		nvim) nvim --version 2>/dev/null | awk 'NR==1 {sub(/^v/, "", $2); print $2}' ;;
+		atuin) atuin --version 2>/dev/null | awk 'NR==1 {print $2}' ;;
+		tree-sitter) tree-sitter --version 2>/dev/null | awk 'NR==1 {print $2}' ;;
+	esac
+}
+
+min_version() {
+	case $1 in
+		fzf) echo $MIN_FZF ;;
+		nvim) echo $MIN_NVIM ;;
+		atuin) echo $MIN_ATUIN ;;
+		tree-sitter) echo $MIN_TREESITTER ;;
+		*) echo 0 ;;
+	esac
+}
+
+# True when a program is missing or older than the kit needs.
+needs() {
+	have "$1" || return 0
+	_v=$(tool_version "$1")
+	[ -n "$_v" ] || return 1
+	version_ge "$_v" "$(min_version "$1")" && return 1
+	return 0
+}
+
+checksum() { cksum <"$1" | awk '{print $1 "-" $2}'; }
+
+sha256_of() {
+	if have sha256sum; then sha256sum "$1" | awk '{print $1}'
+	elif have shasum; then shasum -a 256 "$1" | awk '{print $1}'
+	elif have openssl; then openssl dgst -sha256 "$1" | awk '{print $NF}'
+	fi
+}
+
+stamp() { date +%Y%m%d-%H%M%S; }
+
+# ------------------------------------------------------------------ name and paths
+
+# An existing install leaves a marker block in .zshrc.
+EXISTING=""
+if [ -f "$ZSHRC" ]; then
+	EXISTING=$(sed -n "s/^# >>> \(.*\) ($MARK) >>>\$/\1/p" "$ZSHRC" | head -n 1)
+fi
+
+if [ -z "$NAME" ]; then
+	if [ -n "$EXISTING" ]; then
+		NAME=$EXISTING
+	elif [ "$UNINSTALL" -eq 1 ]; then
+		die "no installed kit found in $ZSHRC (use --name NAME)"
+	else
+		ask_str "Install name" "$DEFAULT_NAME"
+		NAME=$REPLY
+	fi
+fi
+case $NAME in
+	''|*[!A-Za-z0-9._-]*) die "invalid name '$NAME' (letters, digits, . _ - only)" ;;
+esac
+
+SHARE=$HOME/.local/share/$NAME
+CONF=$XDG_CONFIG/$NAME
+MANIFEST=$SHARE/manifest
+STATE=$SHARE/state
+BEGIN_LINE="# >>> $NAME ($MARK) >>>"
+END_LINE="# <<< $NAME ($MARK) <<<"
+
+state_get() { [ -f "$STATE" ] && sed -n "s/^$1=//p" "$STATE" | tail -n 1; }
+state_set() {
+	mkdir -p "$SHARE"
+	{ [ -f "$STATE" ] && grep -v "^$1=" "$STATE"; echo "$1=$2"; } >"$STATE.tmp"
+	mv "$STATE.tmp" "$STATE"
+}
+
+# Manifest: files the kit placed outside its own folder, with their checksum,
+# so updates replace only files you haven't changed.
+manifest_get() { [ -f "$MANIFEST" ] && awk -F '\t' -v p="$1" '$1 == p {s = $2} END {print s}' "$MANIFEST"; }
+manifest_set() {
+	mkdir -p "$SHARE"
+	{ [ -f "$MANIFEST" ] && awk -F '\t' -v p="$1" '$1 != p' "$MANIFEST"; printf '%s\t%s\n' "$1" "$2"; } >"$MANIFEST.tmp"
+	mv "$MANIFEST.tmp" "$MANIFEST"
+}
+manifest_del() {
+	[ -f "$MANIFEST" ] || return 0
+	awk -F '\t' -v p="$1" '$1 != p' "$MANIFEST" >"$MANIFEST.tmp" && mv "$MANIFEST.tmp" "$MANIFEST"
+}
+
+# place_file SRC DEST: install a file without clobbering local changes.
+place_file() {
+	_new=$(checksum "$1")
+	if [ -e "$2" ]; then
+		_cur=$(checksum "$2")
+		if [ "$_cur" = "$_new" ]; then
+			manifest_set "$2" "$_new"
+			return 0
+		fi
+		_old=$(manifest_get "$2")
+		if [ -n "$_old" ] && [ "$_old" = "$_cur" ]; then
+			cp "$1" "$2" && manifest_set "$2" "$_new" && info "updated $(p "$2")"
+			CHANGED=1
+			return 0
+		fi
+		cp "$1" "$2.$NAME-new"
+		warn "kept your $(p "$2") (changed by you); the kit's version is in $(p "$2").$NAME-new"
+		return 0
+	fi
+	mkdir -p "$(dirname "$2")"
+	cp "$1" "$2" && manifest_set "$2" "$_new" && { [ "${QUIET_ADD:-0}" = 1 ] || info "added $(p "$2")"; }
+	CHANGED=1
+}
+
+# Remove the marker block from .zshrc (writes the result to stdout).
+strip_block() {
+	awk -v b="$BEGIN_LINE" -v e="$END_LINE" '
+		$0 == b { skip = 1; next }
+		$0 == e { skip = 0; next }
+		!skip' "$1"
+}
+
+replace_file_if_changed() { # NEW TARGET
+	if [ -f "$2" ] && [ "$(checksum "$1")" = "$(checksum "$2")" ]; then
+		rm -f "$1"
+		return 1
+	fi
+	if [ -f "$2" ]; then
+		cp "$2" "$2.$NAME-backup-$(stamp)"
+	fi
+	mv "$1" "$2"
+}
+
+# ------------------------------------------------------------------ uninstall
+
+if [ "$UNINSTALL" -eq 1 ]; then
+	step "Removing $NAME"
+	if [ -f "$ZSHRC" ] && grep -qxF "$BEGIN_LINE" "$ZSHRC"; then
+		strip_block "$ZSHRC" >"$ZSHRC.$NAME-tmp"
+		replace_file_if_changed "$ZSHRC.$NAME-tmp" "$ZSHRC" && ok "removed the block from $(p "$ZSHRC") (backup next to it)"
+	fi
+	if [ -f "$MANIFEST" ]; then
+		while IFS="$(printf '\t')" read -r _f _sum; do
+			[ -n "$_f" ] || continue
+			if [ -f "$_f" ] && [ "$(checksum "$_f")" = "$_sum" ]; then
+				rm -f "$_f" && info "removed $(p "$_f")"
+			elif [ -f "$_f" ]; then
+				warn "kept $(p "$_f") (changed by you)"
+			fi
+		done <"$MANIFEST"
+	fi
+	# Links into the kit folder: ~/.local/bin programs, oh-my-zsh plugins.
+	for _l in "$LOCAL_BIN"/* "${ZSH:-$HOME/.oh-my-zsh}"/custom/plugins/*; do
+		[ -L "$_l" ] || continue
+		case $(readlink "$_l") in "$SHARE"/*) rm -f "$_l" && info "removed link $(p "$_l")" ;; esac
+	done
+	rm -rf "$SHARE" && ok "removed $(p "$SHARE")"
+	info "Kept: your settings in $(p "$CONF"), atuin history, and programs installed with the kit."
+	exit 0
+fi
+
+# ------------------------------------------------------------------ bundle
+
+printf '%sShell kit%s %s  (install name: %s)\n' "$B" "$N" "$KIT_VERSION" "$NAME"
+[ -n "$EXISTING" ] && info "Existing install found: updating."
+
+TMP=$(mktemp -d 2>/dev/null || mktemp -d -t kit)
+trap 'rm -rf "$TMP"' EXIT INT TERM
+
+step "Getting the kit files"
+if [ -n "$FROM" ]; then
+	cp "$FROM" "$TMP/bundle.tar.gz" || die "cannot read $FROM"
+else
+	fetch "$KIT_URL/$KIT_BUNDLE" "$TMP/bundle.tar.gz" || die "download failed: $KIT_URL/$KIT_BUNDLE"
+	_sum=$(sha256_of "$TMP/bundle.tar.gz")
+	if [ -n "$_sum" ] && [ "$_sum" != "$KIT_SHA256" ]; then
+		die "bundle checksum mismatch (expected $KIT_SHA256, got $_sum)"
+	fi
+fi
+mkdir -p "$TMP/b" && tar -xzf "$TMP/bundle.tar.gz" -C "$TMP/b" || die "cannot unpack the bundle"
+BUNDLE_DIR=$TMP/b
+ok "bundle $(cat "$BUNDLE_DIR/VERSION" 2>/dev/null)"
+
+# ------------------------------------------------------------------ plan
+
+OMZ_DIR=${ZSH:-$HOME/.oh-my-zsh}
+HAS_OMZ=0
+[ -f "$OMZ_DIR/oh-my-zsh.sh" ] && HAS_OMZ=1
+
+NVIM_DIR=$XDG_CONFIG/nvim
+NVIM_MODE=skip
+if [ "$DO_NVIM" -eq 1 ]; then
+	if [ ! -e "$NVIM_DIR" ]; then
+		NVIM_MODE=fresh
+	elif [ -f "$MANIFEST" ] && grep -q "^$NVIM_DIR/" "$MANIFEST"; then
+		NVIM_MODE=update
+	elif grep -qs LazyVim "$NVIM_DIR/lua/config/lazy.lua"; then
+		NVIM_MODE=adopt
+	else
+		NVIM_MODE=foreign
+	fi
+fi
+
+# Programs to install, and how.
+MISSING_BASE=""
+for _t in zsh git curl tar gzip unzip; do
+	have $_t || MISSING_BASE="$MISSING_BASE $_t"
+done
+have bat || have batcat || MISSING_BASE="$MISSING_BASE bat"
+have fd || have fdfind || MISSING_BASE="$MISSING_BASE fd"
+have rg || MISSING_BASE="$MISSING_BASE ripgrep"
+if [ "$NVIM_MODE" != skip ]; then
+	have cc || have gcc || have clang || MISSING_BASE="$MISSING_BASE compiler"
+fi
+MISSING_NEW=""
+for _t in fzf atuin; do
+	needs $_t && MISSING_NEW="$MISSING_NEW $_t"
+done
+if [ "$NVIM_MODE" != skip ]; then
+	for _t in nvim tree-sitter; do
+		needs $_t && MISSING_NEW="$MISSING_NEW $_t"
+	done
+fi
+
+step "Plan"
+if [ "$DO_PACKAGES" -eq 1 ] && [ -n "$MISSING_BASE$MISSING_NEW" ]; then
+	info "install:${MISSING_BASE}${MISSING_NEW}  (using ${PM:-release downloads})"
+	[ -n "$PM" ] || [ "$OS" != Darwin ] || warn "Homebrew not found: install it from https://brew.sh to get the programs on macOS"
+else
+	[ "$DO_PACKAGES" -eq 1 ] && info "programs: all present"
+fi
+info "zsh: kit files in $(p "$SHARE"), one block at the end of $(p "$ZSHRC")"
+if [ "$HAS_OMZ" -eq 1 ]; then info "oh-my-zsh: found, will be used"; fi
+case $NVIM_MODE in
+	fresh) info "neovim: new LazyVim configuration in $(p "$NVIM_DIR")" ;;
+	update) info "neovim: update the kit's files in $(p "$NVIM_DIR")" ;;
+	adopt) info "neovim: you already use LazyVim, the kit can add its plugin files" ;;
+	foreign) info "neovim: $(p "$NVIM_DIR") exists and isn't LazyVim: it will be left alone" ;;
+esac
+if [ -n "$TTY" ]; then
+	ask_yn "Continue" y || { echo "Nothing changed."; exit 0; }
+fi
+
+# ------------------------------------------------------------------ packages
+
+PM_UPDATED=0
+pm_install() { # names...
+	[ -n "$PM" ] || return 1
+	if [ "$PM" != brew ] && [ "$SUDO" = none ]; then
+		warn "no sudo: can't install $* with $PM"
+		return 1
+	fi
+	_s=$SUDO
+	case $PM in
+		brew) brew install --quiet "$@" ;;
+		apt-get)
+			if [ "$PM_UPDATED" -eq 0 ]; then $_s apt-get update -qq >/dev/null; PM_UPDATED=1; fi
+			$_s env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >/dev/null ;;
+		dnf) $_s dnf install -y -q "$@" >/dev/null ;;
+		dnf_yum) $_s yum install -y -q "$@" >/dev/null ;;
+		pacman) $_s pacman -S --needed --noconfirm --quiet "$@" >/dev/null ;;
+		zypper) $_s zypper -n -q install "$@" >/dev/null ;;
+		apk) $_s apk add -q "$@" >/dev/null ;;
+	esac
+}
+
+# Package names for each tool, per package manager.
+pkg_names() { # tool
+	case $PM:$1 in
+		apt-get:fzf|apt-get:atuin|apt-get:nvim) echo "" ;; # Debian/Ubuntu versions are too old or missing
+		*:compiler)
+			case $PM in apk) echo "gcc musl-dev make" ;; brew) echo "" ;; *) echo "gcc make" ;; esac ;;
+		apt-get:fd|dnf:fd|dnf_yum:fd) echo fd-find ;;
+		*:fd) echo fd ;;
+		*:ripgrep) echo ripgrep ;;
+		*:nvim) echo neovim ;;
+		*:tree-sitter)
+			case $PM in brew|pacman|apk) echo tree-sitter-cli ;; dnf|dnf_yum) echo tree-sitter-cli ;; *) echo "" ;; esac ;;
+		*:unzip) echo unzip ;;
+		*) echo "$1" ;;
+	esac
+}
+
+# Official release downloads (Linux), installed into the kit folder and linked
+# into ~/.local/bin.
+release_install() { # tool
+	_ros=$(echo "$OS" | tr 'A-Z' 'a-z')
+	[ "$_ros" = linux ] || return 1
+	mkdir -p "$SHARE/opt" "$LOCAL_BIN"
+	_rd=$TMP/rel-$1
+	mkdir -p "$_rd"
+	case $1 in
+		fzf)
+			_rtag=$(latest_tag junegunn/fzf) || return 1
+			case $ARCH in x86_64) _ra=amd64 ;; arm64) _ra=arm64 ;; *) return 1 ;; esac
+			fetch "https://github.com/junegunn/fzf/releases/download/$_rtag/fzf-${_rtag#v}-linux_$_ra.tar.gz" "$_rd/f.tgz" || return 1
+			tar -xzf "$_rd/f.tgz" -C "$_rd" || return 1
+			mkdir -p "$SHARE/opt/bin" && mv "$_rd/fzf" "$SHARE/opt/bin/fzf"
+			ln -sfn "$SHARE/opt/bin/fzf" "$LOCAL_BIN/fzf" ;;
+		atuin)
+			case $ARCH in x86_64) _ra=x86_64 ;; arm64) _ra=aarch64 ;; *) return 1 ;; esac
+			_rt="$_ra-unknown-linux-$LIBC"
+			fetch "https://github.com/atuinsh/atuin/releases/latest/download/atuin-$_rt.tar.gz" "$_rd/a.tgz" || return 1
+			tar -xzf "$_rd/a.tgz" -C "$_rd" || return 1
+			_rbin=""
+			for _rf in "$_rd"/atuin "$_rd"/*/atuin; do
+				[ -f "$_rf" ] && { _rbin=$_rf; break; }
+			done
+			[ -n "$_rbin" ] || return 1
+			mkdir -p "$SHARE/opt/bin" && mv "$_rbin" "$SHARE/opt/bin/atuin" && chmod +x "$SHARE/opt/bin/atuin"
+			ln -sfn "$SHARE/opt/bin/atuin" "$LOCAL_BIN/atuin" ;;
+		nvim)
+			[ "$LIBC" = gnu ] || { warn "no official Neovim build for musl systems"; return 1; }
+			case $ARCH in x86_64) _ra=x86_64 ;; arm64) _ra=arm64 ;; *) return 1 ;; esac
+			fetch "https://github.com/neovim/neovim/releases/latest/download/nvim-linux-$_ra.tar.gz" "$_rd/n.tgz" || return 1
+			rm -rf "$SHARE/opt/nvim" && mkdir -p "$SHARE/opt/nvim"
+			tar -xzf "$_rd/n.tgz" -C "$SHARE/opt/nvim" --strip-components=1 || return 1
+			ln -sfn "$SHARE/opt/nvim/bin/nvim" "$LOCAL_BIN/nvim" ;;
+		tree-sitter)
+			[ "$LIBC" = gnu ] || return 1
+			case $ARCH in x86_64) _ra=x64 ;; arm64) _ra=arm64 ;; *) return 1 ;; esac
+			fetch "https://github.com/tree-sitter/tree-sitter/releases/latest/download/tree-sitter-linux-$_ra.gz" "$_rd/t.gz" || return 1
+			mkdir -p "$SHARE/opt/bin" && gunzip -c "$_rd/t.gz" >"$SHARE/opt/bin/tree-sitter" && chmod +x "$SHARE/opt/bin/tree-sitter"
+			ln -sfn "$SHARE/opt/bin/tree-sitter" "$LOCAL_BIN/tree-sitter" ;;
+		*) return 1 ;;
+	esac
+	hash -r 2>/dev/null || true
+}
+
+ATUIN_NEW=0
+have atuin || ATUIN_NEW=1
+
+if [ "$DO_PACKAGES" -eq 1 ] && [ -n "$MISSING_BASE$MISSING_NEW" ]; then
+	step "Installing programs"
+	for _t in $MISSING_BASE; do
+		_names=$(pkg_names $_t)
+		[ -n "$_names" ] || continue
+		# shellcheck disable=SC2086
+		if pm_install $_names; then ok "$_t"; else warn "could not install $_t"; fi
+	done
+	for _t in $MISSING_NEW; do
+		_names=$(pkg_names $_t)
+		if [ -n "$_names" ]; then
+			# shellcheck disable=SC2086
+			pm_install $_names >/dev/null 2>&1 || true
+			hash -r 2>/dev/null || true
+		fi
+		if needs $_t; then
+			release_install $_t >/dev/null 2>&1 || true
+		fi
+		if needs $_t; then
+			if have $_t; then
+				warn "$_t $(tool_version $_t) is older than $(min_version $_t), and no newer version could be installed"
+			else
+				warn "could not install $_t"
+			fi
+		else
+			ok "$_t $(tool_version $_t)"
+		fi
+	done
+fi
+
+# ------------------------------------------------------------------ zsh files
+
+step "Installing the zsh setup"
+mkdir -p "$SHARE" "$CONF"
+rm -rf "$SHARE/zsh.new" && cp -R "$BUNDLE_DIR/zsh" "$SHARE/zsh.new" && rm -rf "$SHARE/zsh" && mv "$SHARE/zsh.new" "$SHARE/zsh"
+cp "$BUNDLE_DIR/init.zsh" "$SHARE/init.zsh"
+cp "$BUNDLE_DIR/VERSION" "$SHARE/VERSION"
+chmod +x "$SHARE/zsh/plugins/atuin-fzf/atuin-fzf-list" 2>/dev/null
+[ -f "$CONF/config.zsh" ] || { cp "$BUNDLE_DIR/config.zsh" "$CONF/config.zsh" && info "added your settings file $(p "$CONF/config.zsh")"; }
+ok "kit files in $(p "$SHARE")"
+
+# Third-party plugins, kept up to date with git.
+mkdir -p "$SHARE/vendor"
+for _repo in jirutka/zsh-shift-select Aloxaf/fzf-tab zsh-users/zsh-autosuggestions zsh-users/zsh-syntax-highlighting; do
+	_n=${_repo#*/}
+	if [ -d "$SHARE/vendor/$_n/.git" ]; then
+		git -C "$SHARE/vendor/$_n" pull -q --ff-only >/dev/null 2>&1 || warn "could not update $_n"
+	elif have git; then
+		git clone -q --depth 1 "https://github.com/$_repo" "$SHARE/vendor/$_n" >/dev/null 2>&1 || warn "could not download $_n"
+	else
+		warn "git missing: can't download $_n"
+	fi
+done
+ok "plugins: zsh-shift-select, fzf-tab, zsh-autosuggestions, zsh-syntax-highlighting"
+
+# oh-my-zsh: if its custom plugins folder has copies of the kit's plugins,
+# point them at the kit's files so updates reach them.
+INSTALLED_OMZ=0
+if [ "$HAS_OMZ" -eq 1 ]; then
+	_custom=$OMZ_DIR/custom
+	_zc=$(sed -n 's/^[[:space:]]*\(export[[:space:]]*\)\{0,1\}ZSH_CUSTOM=["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}[[:space:]]*$/\2/p' "$ZSHRC" 2>/dev/null | tail -n 1)
+	if [ -n "$_zc" ]; then
+		_zc=$(printf '%s' "$_zc" | sed "s|^~|$HOME|; s|\$HOME|$HOME|; s|\${HOME}|$HOME|; s|\$ZSH|$OMZ_DIR|; s|\${ZSH}|$OMZ_DIR|")
+		[ -d "$_zc" ] && _custom=$_zc
+	fi
+	for _p in zsh-mouse-select atuin-fzf zsh-status-bar; do
+		_dst=$_custom/plugins/$_p
+		_src=$SHARE/zsh/plugins/$_p
+		if [ -L "$_dst" ]; then
+			ln -sfn "$_src" "$_dst"
+		elif [ -d "$_dst" ]; then
+			if ! { have diff && diff -r -q "$_dst" "$_src" >/dev/null 2>&1; }; then
+				mkdir -p "$SHARE/backup"
+				mv "$_dst" "$SHARE/backup/$_p-$(stamp)"
+				info "your previous $(p "$_dst") is saved in $(p "$SHARE/backup")"
+			else
+				rm -rf "$_dst"
+			fi
+			ln -s "$_src" "$_dst" && info "oh-my-zsh plugin $_p now uses the kit's copy"
+		fi
+	done
+else
+	if [ -z "$OMZ" ]; then
+		if [ -n "$TTY" ] && ask_yn "oh-my-zsh isn't installed. Install it? (the kit works without it)" n; then OMZ=1; else OMZ=0; fi
+	fi
+	if [ "$OMZ" = 1 ]; then
+		if fetch https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh "$TMP/omz.sh" &&
+			RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh "$TMP/omz.sh" --unattended >/dev/null 2>&1; then
+			INSTALLED_OMZ=1
+			HAS_OMZ=1
+			state_set omz kit
+			ok "oh-my-zsh installed in $OMZ_DIR"
+		else
+			warn "oh-my-zsh installation failed"
+		fi
+	fi
+fi
+
+# The block in .zshrc: loads oh-my-zsh if the kit installed it and nothing
+# else does, then the kit. Always at the end of the file.
+{
+	[ -f "$ZSHRC" ] && strip_block "$ZSHRC" | awk 'NF {last = NR} {line[NR] = $0} END {for (i = 1; i <= last; i++) print line[i]}'
+	echo ""
+	echo "$BEGIN_LINE"
+	echo "# Added by the $NAME installer; re-running it rewrites this block."
+	# oh-my-zsh installed by the kit (now or on an earlier run) and not loaded elsewhere.
+	if [ "$INSTALLED_OMZ" -eq 1 ] || [ "$(state_get omz)" = kit ]; then
+		if ! { [ -f "$ZSHRC" ] && strip_block "$ZSHRC" | grep -q 'oh-my-zsh.sh'; }; then
+			echo "export ZSH=\"$OMZ_DIR\""
+			echo 'ZSH_THEME="robbyrussell"'
+			echo 'plugins=(git)'
+			echo 'source "$ZSH/oh-my-zsh.sh"'
+		fi
+	fi
+	echo "[[ -r \"\$HOME/.local/share/$NAME/init.zsh\" ]] && source \"\$HOME/.local/share/$NAME/init.zsh\""
+	echo "$END_LINE"
+} >"$ZSHRC.$NAME-tmp"
+if replace_file_if_changed "$ZSHRC.$NAME-tmp" "$ZSHRC"; then
+	ok "updated $(p "$ZSHRC") (previous version saved next to it)"
+else
+	ok "$(p "$ZSHRC") already up to date"
+fi
+
+# atuin: settings file only if you don't have one; import your zsh history once.
+if have atuin; then
+	if [ ! -f "$XDG_CONFIG/atuin/config.toml" ]; then
+		place_file "$BUNDLE_DIR/atuin/config.toml" "$XDG_CONFIG/atuin/config.toml"
+	fi
+	if [ "$ATUIN_NEW" -eq 1 ] || [ "$(state_get atuin_imported)" != 1 ]; then
+		if [ -f "${HISTFILE:-$HOME/.zsh_history}" ]; then
+			HISTFILE=${HISTFILE:-$HOME/.zsh_history} atuin import zsh >/dev/null 2>&1 && ok "imported your zsh history into atuin"
+		fi
+		state_set atuin_imported 1
+	fi
+fi
+
+# ------------------------------------------------------------------ neovim
+
+nvim_files() { # list of bundle-relative nvim files to install for this mode
+	while read -r _f; do
+		[ -n "$_f" ] || continue
+		case $_f in
+			lua/plugins/no-nerd-font.lua) [ "$NERD" = 1 ] || echo "$_f" ;;
+			lua/plugins/*) echo "$_f" ;;
+			*) [ "$1" = plugins-only ] || echo "$_f" ;;
+		esac
+	done <"$BUNDLE_DIR/nvim.files"
+}
+
+if [ "$NVIM_MODE" != skip ]; then
+	step "Neovim"
+	[ -n "$NERD" ] || NERD=$(state_get nerd)
+	if [ -z "$NERD" ] && [ "$NVIM_MODE" != foreign ]; then
+		if ask_yn "Does your terminal font have Nerd Font icons? (if unsure: no)" n; then NERD=1; else NERD=0; fi
+	fi
+	[ -n "$NERD" ] && state_set nerd "$NERD"
+
+	_files=""
+	case $NVIM_MODE in
+		fresh)
+			_files=$(nvim_files all) ;;
+		update)
+			_what=$(state_get nvim_scope)
+			_files=$(nvim_files "${_what:-all}") ;;
+		adopt)
+			if ask_yn "You already use LazyVim. Add the kit's plugin files (key panel, mode colours) to it" y; then
+				_files=$(nvim_files plugins-only)
+				state_set nvim_scope plugins-only
+			fi ;;
+		foreign)
+			info "left $(p "$NVIM_DIR") alone (not a LazyVim configuration)."
+			info "To use the kit's: move it away (mv $NVIM_DIR $NVIM_DIR.old) and run the installer again." ;;
+	esac
+	[ "$NVIM_MODE" = fresh ] && state_set nvim_scope all
+	if [ -n "$_files" ]; then
+		QUIET_ADD=1
+		CHANGED=0
+		for _f in $_files; do
+			place_file "$BUNDLE_DIR/nvim/$_f" "$NVIM_DIR/$_f"
+		done
+		QUIET_ADD=0
+		# Plain-text icons turned on later: remove the file if the kit added it and you kept it unchanged.
+		if [ "$NERD" = 1 ] && [ -f "$NVIM_DIR/lua/plugins/no-nerd-font.lua" ] &&
+			[ "$(manifest_get "$NVIM_DIR/lua/plugins/no-nerd-font.lua")" = "$(checksum "$NVIM_DIR/lua/plugins/no-nerd-font.lua")" ]; then
+			rm -f "$NVIM_DIR/lua/plugins/no-nerd-font.lua" && manifest_del "$NVIM_DIR/lua/plugins/no-nerd-font.lua"
+		fi
+		ok "configuration in $(p "$NVIM_DIR")"
+		if [ "$CHANGED" = 1 ] && have nvim && ! needs nvim; then
+			info "installing Neovim plugins (the first time takes a minute)..."
+			if nvim --headless "+Lazy! sync" +qa >/dev/null 2>&1; then ok "Neovim plugins installed"; else warn "Neovim plugin install reported errors: open nvim and run :Lazy"; fi
+		fi
+	fi
+fi
+
+# ------------------------------------------------------------------ login shell
+
+_zsh=$(command -v zsh 2>/dev/null || true)
+if [ -n "$_zsh" ] && [ "$(basename "${SHELL:-}")" != zsh ]; then
+	if [ -z "$CHSH" ]; then
+		if ask_yn "Make zsh your login shell" n; then CHSH=1; else CHSH=0; fi
+	fi
+	if [ "$CHSH" = 1 ]; then
+		if chsh -s "$_zsh" </dev/tty 2>/dev/null || chsh -s "$_zsh"; then ok "login shell is now zsh"; else warn "chsh failed: run  chsh -s $_zsh"; fi
+	fi
+fi
+
+state_set version "$KIT_VERSION"
+step "Done"
+if [ "$WARNINGS" -gt 0 ]; then info "$WARNINGS warning(s) above."; fi
+info "Open a new terminal (or run: exec zsh) to start using it."
+info "Settings: $(p "$CONF/config.zsh")"
+	info "Update:   run the same curl command again."
+info "Remove:   curl -fsSL $KIT_URL/install.sh | sh -s -- --uninstall"

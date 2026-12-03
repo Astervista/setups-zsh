@@ -1,0 +1,3 @@
+# Ctrl+R is handled by the atuin-fzf plugin (fzf interface); keep Up arrow as normal zsh history.
+bind_ctrl_r = false
+bind_up_arrow = false

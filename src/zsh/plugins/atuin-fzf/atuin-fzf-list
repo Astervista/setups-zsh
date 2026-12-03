@@ -1,0 +1,36 @@
+#!/bin/zsh
+# Helper for the atuin-fzf Ctrl+R widget.
+#   atuin-fzf-list list <scope> <ok>   print history (NUL-separated) for fzf
+#   atuin-fzf-list next                fzf action: switch to the next scope
+#   atuin-fzf-list toggle-ok           fzf action: toggle "only successful commands"
+# The current state lives in fzf's prompt ($FZF_PROMPT), e.g. "dir ✓> ".
+
+self=${0:A}
+scopes=(dir session host all)
+typeset -A filter=(dir directory session session host host all global)
+
+list() {
+	local -a args=(--filter-mode ${filter[$1]} --print0
+		--format $'{relativetime}\t{exit}\t{duration}\t{directory}\t{command}')
+	[[ $1 == dir ]] && args+=(--cwd "$PWD")
+	(( $2 )) && args+=(--exit 0)
+	atuin search $args 2>/dev/null
+}
+
+# Parse the prompt into scope and ok flag.
+p=${FZF_PROMPT%> }
+ok=0; [[ $p == *' ✓' ]] && { ok=1; p=${p% ✓} }
+scope=${p:-all}
+
+action() {  # $1 scope, $2 ok
+	local label=$1; (( $2 )) && label+=' ✓'
+	print -r -- "change-prompt($label> )+reload(${(q)self} list $1 $2)"
+}
+
+case $1 in
+	(list) list $2 $3 ;;
+	(next)
+		i=${scopes[(i)$scope]}
+		action ${scopes[i % $#scopes + 1]} $ok ;;
+	(toggle-ok) action $scope $(( !ok )) ;;
+esac
