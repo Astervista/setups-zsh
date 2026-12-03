@@ -48,7 +48,9 @@ function _zsb_git_start() {
 		_zsb_git_fd=0
 	fi
 	exec {_zsb_git_fd}< <(GIT_OPTIONAL_LOCKS=0 command git status --porcelain=v2 --branch 2>/dev/null)
-	zle -F -w $_zsb_git_fd _zsb_git_done
+	# Not a widget handler: widgets run in between keystrokes change LASTWIDGET,
+	# which breaks history search on Up/Down (up-line-or-beginning-search).
+	zle -F $_zsb_git_fd _zsb_git_done
 }
 
 function _zsb_git_done() {
@@ -90,11 +92,8 @@ function _zsb_git_done() {
 		else _zsb_git_state=clean; _zsb_git+=("157 ✓")
 		fi
 	fi
-	_zsb_busy=1
-	_zsb_update 0
-	_zsb_busy=0
+	_zsb_draw
 }
-zle -N _zsb_git_done
 
 function _zsb_fmt_dur() {
 	local -F d=$1
@@ -305,13 +304,11 @@ function _zsb_sync() {
 	return 1
 }
 
-# Draw the bar if the command line leaves the last row free. $1 = 1 to resync first.
-function _zsb_update() {
-	case $KEYMAP in (main|emacs|shift-select) ;; (*) return ;; esac
-	if (( $1 || _zsb_need_sync )); then
-		_zsb_sync || return
-	fi
-	_zsb_layout
+# Draw the bar if the command line leaves the last row free. Uses only what
+# line-pre-redraw stored, so it also works outside widgets.
+typeset -gi _zsb_keymap_ok=1
+function _zsb_draw() {
+	(( _zsb_keymap_ok && ! _zsb_need_sync )) || return 0
 	if (( _zsb_r0 + _zsb_maxrow < LINES )); then
 		_zsb_render
 		print -n "\e7\e[${LINES};1H$REPLY\e8" > /dev/tty
@@ -324,53 +321,79 @@ function _zsb_external() {
 	[[ $1 == (*complet*|*fzf*|_atuin*|clear-screen|*list*|zaw*|*menu*|*expand*|push-*|get-line|run-help|which-command|redisplay|reset-prompt) ]]
 }
 
-# Runs after zle has finished redrawing (scheduled through an always-ready fd).
-function _zsb_deferred() {
+# After zle has redrawn (an always-ready fd fires once zle waits for input):
+#  - _zsb_draw_later: plain handler (not a widget), used after ordinary keys
+#  - _zsb_sync_later: widget handler, only when the position must be asked to
+#    the terminal (new prompt, completion, fzf, clear screen, resize)
+function _zsb_draw_later() {
 	local fd=$1
 	zle -F $fd 2>/dev/null
 	exec {fd}<&- 2>/dev/null
-	(( fd == _zsb_tick_fd )) || return 0
-	_zsb_tick_fd=0
+	(( fd == _zsb_tick_fd )) && _zsb_tick_fd=0
+	_zsb_draw
+}
+
+function _zsb_sync_later() {
+	local fd=$1
+	zle -F $fd 2>/dev/null
+	exec {fd}<&- 2>/dev/null
+	(( fd == _zsb_sync_fd )) || return 0
+	_zsb_sync_fd=0
+	case $KEYMAP in (main|emacs|shift-select) ;; (*) return 0 ;; esac
 	_zsb_busy=1
-	_zsb_update $(_zsb_external $LASTWIDGET && print 1 || print 0)
+	if _zsb_sync; then
+		_zsb_layout
+		_zsb_draw
+	fi
 	_zsb_busy=0
 }
-zle -N _zsb_deferred
+zle -N _zsb_sync_later
 
-function _zsb_schedule() {
-	(( _zsb_tick_fd )) && return
-	exec {_zsb_tick_fd}</dev/null
-	zle -F -w $_zsb_tick_fd _zsb_deferred
+typeset -gi _zsb_sync_fd=0
+function _zsb_schedule() { # draw | sync
+	if [[ $1 == sync ]]; then
+		(( _zsb_sync_fd )) && return
+		exec {_zsb_sync_fd}</dev/null
+		zle -F -w $_zsb_sync_fd _zsb_sync_later
+	else
+		(( _zsb_tick_fd )) && return
+		exec {_zsb_tick_fd}</dev/null
+		zle -F $_zsb_tick_fd _zsb_draw_later
+	fi
 }
 
 function _zsb_line_pre_redraw() {
 	(( _zsb_busy )) && return
-	if _zsb_external $LASTWIDGET; then
-		# The screen may have scrolled; the bar was probably drawn over. Resync later.
+	case $KEYMAP in (main|emacs|shift-select) _zsb_keymap_ok=1 ;; (*) _zsb_keymap_ok=0 ;; esac
+	if (( _zsb_need_sync )) || _zsb_external $LASTWIDGET; then
+		# The screen may have scrolled; the bar was probably drawn over. Resync.
 		_zsb_shown=0
 		_zsb_need_sync=1
-	else
-		_zsb_layout
-		# If the text would scroll the screen, the command line moved up.
-		(( _zsb_r0 + _zsb_maxrow > LINES )) && _zsb_r0=$(( LINES - _zsb_maxrow ))
-		# Clear the bar before zle draws text onto the last row.
-		(( _zsb_shown && _zsb_r0 + _zsb_maxrow >= LINES )) && _zsb_erase
+		_zsb_schedule sync
+		return
 	fi
-	_zsb_schedule
+	_zsb_layout
+	# If the text would scroll the screen, the command line moved up.
+	(( _zsb_r0 + _zsb_maxrow > LINES )) && _zsb_r0=$(( LINES - _zsb_maxrow ))
+	# Clear the bar before zle draws text onto the last row.
+	(( _zsb_shown && _zsb_r0 + _zsb_maxrow >= LINES )) && _zsb_erase
+	_zsb_schedule draw
 }
 
 function _zsb_line_init() {
 	_zsb_need_sync=1
-	_zsb_schedule
+	_zsb_schedule sync
 }
 
 function _zsb_line_finish() {
 	(( _zsb_shown )) && _zsb_erase
-	if (( _zsb_tick_fd )); then
-		zle -F $_zsb_tick_fd
-		exec {_zsb_tick_fd}<&-
-		_zsb_tick_fd=0
-	fi
+	local fd
+	for fd in $_zsb_tick_fd $_zsb_sync_fd; do
+		(( fd )) || continue
+		zle -F $fd 2>/dev/null
+		exec {fd}<&- 2>/dev/null
+	done
+	_zsb_tick_fd=0 _zsb_sync_fd=0
 }
 
 function _zsb_chpwd() { _zsb_git_start }
@@ -378,7 +401,7 @@ function _zsb_chpwd() { _zsb_git_start }
 function TRAPWINCH() {
 	_zsb_shown=0
 	_zsb_need_sync=1
-	zle && { _zsb_schedule; zle -R }
+	zle && { _zsb_schedule sync; zle -R }
 }
 
 autoload -Uz add-zle-hook-widget add-zsh-hook
