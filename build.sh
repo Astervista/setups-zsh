@@ -92,28 +92,130 @@ SHA=$(sha256 "$OUT/$BUNDLE")
 # ------------------------------------------------------------------ installer + readme
 
 # render DIR URL: install.sh, readme.md and readme for files served at URL.
-render() {
-	sed -e "s|@VERSION@|$VERSION|g" -e "s|@BASE_URL@|$2|g" -e "s|@SHA256@|$SHA|g" \
-		install.sh.in >"$1/install.sh"
-	chmod +x "$1/install.sh"
-	sed -e "s|@VERSION@|$VERSION|g" -e "s|@BASE_URL@|$2|g" src/readme.md >"$1/readme.md"
-	# glow reads stdin when it isn't a terminal, hence </dev/null. It pads every
-	# line to the full width with coloured spaces: strip that padding.
-	CLICOLOR_FORCE=1 glow -s dark -w 88 "$1/readme.md" </dev/null |
+STYLE="<style>
+$(cat src/web/style.css)
+</style>"
+
+# glow_ansi STYLE FILE: Markdown rendered for the terminal, without glow's
+# full-width padding of coloured spaces. (glow reads stdin when it isn't a
+# terminal, hence </dev/null.)
+glow_ansi() {
+	CLICOLOR_FORCE=1 glow -s "$1" -w 88 "$2" </dev/null |
 		awk '{
 			while (sub(/\033\[[0-9;]*m *\033\[m[ \t]*$/, "")) {}
 			gsub(/\033\[[0-9;]*m\033\[m/, "")
 			sub(/[ \t]+$/, "")
 			print
-		}' >"$1/readme"
+		}'
+}
+
+render() {
+	sed -e "s|@VERSION@|$VERSION|g" -e "s|@BASE_URL@|$2|g" -e "s|@SHA256@|$SHA|g" \
+		install.sh.in >"$1/install.sh"
+	chmod +x "$1/install.sh"
+	sed -e "s|@VERSION@|$VERSION|g" -e "s|@BASE_URL@|$2|g" src/readme.md >"$1/readme.md"
+	glow_ansi dark "$1/readme.md" >"$1/readme"
 	echo "$VERSION" >"$1/VERSION"
 }
 
+# Pages: every page is a fake terminal window (see src/web/style.css).
+#   page_open TITLE BAR-TEXT   page_close
+page_open() {
+	cat <<HTML
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$1</title>
+$STYLE
+</head><body>
+<div class="term"><div class="bar"><i></i><i></i><i></i><b>$2</b></div>
+HTML
+}
+page_close() {
+	echo '</div></body></html>'
+}
+# A prompt line: $ COMMAND (HTML allowed in COMMAND)
+cmd() { printf '<span class="ps">$</span> <span class="cmd">%s</span>\n' "$1"; }
+
+# Root page: index.html at the base URL. The readme as printed by curl,
+# rendered in the system's light or dark style, then the files.
+root_page() { # DIR URL
+	_host=${2#*://}
+	{
+		page_open "astervista-shell" "$_host"
+		for _theme in dark light; do
+			echo "<pre class=\"theme-$_theme\"><span class=\"title\">astervista-shell</span>"
+			cat <<HTML
+<span class="mu">zsh + Neovim setup · version $VERSION</span>
+
+<span class="intro">A terminal setup that installs with one command, on macOS and Linux,
+with or without oh-my-zsh. It adds mouse support and Shift selection to the
+zsh command line, fuzzy history search, a status bar with git status and the
+last command's result, and a LazyVim configuration whose colours follow the
+mode. It installs only what's missing, and never overwrites files you changed.</span>
+
+<span class="mu"># install or update</span>
+$(cmd "curl -fsSL $2/install.sh | sh")
+
+<span class="mu"># everything it does, how to set it up, how to remove it</span>
+HTML
+			cmd "curl -fsSL $2/readme"
+			glow_ansi $_theme "$1/readme.md" | awk -f src/web/ansi2html.awk
+			cmd "ls"
+			echo "<a href=\"install.sh\">install.sh</a>  <a href=\"readme\">readme</a>  <a href=\"readme.md\">readme.md</a>  <a href=\"$BUNDLE\">$BUNDLE</a>  <a href=\"versions/\">versions/</a>"
+			echo
+			cmd "git remote get-url origin"
+			echo "<a href=\"https://github.com/Astervista/setups-zsh\">https://github.com/Astervista/setups-zsh</a>"
+			echo
+			echo "<span class=\"ps\">$</span> <span class=\"cur\"></span></pre>"
+		done
+		page_close
+	} >"$1/index.html"
+}
+
+# Page for an archived version: versions/VERSION/index.html
+version_page() { # DIR URL
+	_commit=$(git log -1 --format=%h)
+	_date=$(git log -1 --format=%cd --date=format:%Y-%m-%d)
+	_host=${2#*://}
+	{
+		page_open "astervista-shell $VERSION" "$_host"
+		echo "<pre><span class=\"title\">astervista-shell $VERSION</span>"
+		cat <<HTML
+<span class="mu">archived version · $_date</span>
+
+<span class="intro">This is a frozen copy of version $VERSION. Its installer always installs
+exactly this version, even after newer ones are published: use it to pin a
+machine to a known setup or to go back to an earlier one. The latest version
+is at <a href="../../">$(echo "${2%/versions/*}" | sed 's|^[a-z]*://||')</a>.</span>
+
+HTML
+		cmd "cd <a href=\"../\">..</a>/$VERSION && ls"
+		echo "<a href=\"install.sh\">install.sh</a>  <a href=\"readme\">readme</a>  <a href=\"readme.md\">readme.md</a>  <a href=\"$BUNDLE\">$BUNDLE</a>"
+		echo
+		cmd "cat VERSION"
+		echo "<span class=\"ac\">$VERSION</span>  <span class=\"mu\">commit $_commit · $_date</span>"
+		echo
+		cmd "sha256sum $BUNDLE"
+		echo "$SHA  $BUNDLE"
+		echo
+		echo "<span class=\"mu\"># install exactly this version</span>"
+		cmd "curl -fsSL $2/install.sh | sh"
+		echo
+		echo "<span class=\"mu\"># instructions for this version</span>"
+		cmd "curl -fsSL $2/<a href=\"readme\">readme</a>"
+		echo
+		echo "<span class=\"ps\">$</span> <span class=\"cur\"></span></pre>"
+		page_close
+	} >"$1/index.html"
+}
+
 render "$OUT" "$URL"
+root_page "$OUT" "$URL"
 ARCHIVE=$OUT/versions/$VERSION
 mkdir -p "$ARCHIVE"
 cp "$OUT/$BUNDLE" "$ARCHIVE/"
 render "$ARCHIVE" "$URL/versions/$VERSION"
+version_page "$ARCHIVE" "$URL/versions/$VERSION"
 
 echo "Built $VERSION in $OUT"
 echo "  install.sh, readme, readme.md, $BUNDLE  -> $URL/"

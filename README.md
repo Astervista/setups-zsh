@@ -84,7 +84,15 @@ git pull
 `publish.sh` builds the current commit, then in the publish folder:
 
 1. archives the version in `versions/VERSION/` (`install.sh`, `readme`, `readme.md`, the bundle). The archived `install.sh` downloads its bundle from `BASE_URL/versions/VERSION/`, so `curl -fsSL BASE_URL/versions/VERSION/install.sh | sh` keeps installing exactly that version
-2. replaces the files at the top (`install.sh`, `readme`, `readme.md`, `VERSION`, `bundle-VERSION.tar.gz`) and removes the previous ones; `versions/` is never touched otherwise
+2. replaces the files at the top (`index.html`, `install.sh`, `readme`, `readme.md`, `VERSION`, `bundle-VERSION.tar.gz`) and removes the previous ones; `versions/` is never touched otherwise
+
+It also keeps three kinds of small HTML pages (your web server should serve `index.html` for folder URLs):
+
+| Page | Made by | Shows |
+|---|---|---|
+| `index.html` | build, replaced on each publish | current version, install and readme commands, links |
+| `versions/index.html` | `publish.sh`, regenerated on each publish | every published version, newest first, with its publish date; the current one is marked |
+| `versions/VERSION/index.html` | build, archived with the version | install command for that exact version, commit and date, its files and the bundle's SHA-256 |
 
 Every `install.sh` contains its bundle's file name and SHA-256 and refuses a bundle that doesn't match.
 
