@@ -664,7 +664,12 @@ if have atuin; then
 	if [ ! -f "$XDG_CONFIG/atuin/config.toml" ]; then
 		place_file "$BUNDLE_DIR/atuin/config.toml" "$XDG_CONFIG/atuin/config.toml"
 	fi
-	if [ "$ATUIN_NEW" -eq 1 ] || [ "$(state_get atuin_imported)" != 1 ]; then
+	# Import only into a new, empty atuin: never twice into an existing history.
+	_adb=""
+	for _f in "${ATUIN_DB_PATH:-}" "$HOME/.local/share/atuin/history.db" "$HOME/.atuin/data/history.db"; do
+		[ -n "$_f" ] && [ -f "$_f" ] && _adb=$_f
+	done
+	if [ "$(state_get atuin_imported)" != 1 ] && { [ "$ATUIN_NEW" -eq 1 ] || [ -z "$_adb" ]; }; then
 		if [ -f "${HISTFILE:-$HOME/.zsh_history}" ]; then
 			HISTFILE=${HISTFILE:-$HOME/.zsh_history} atuin import zsh >/dev/null 2>&1 && ok "imported your zsh history into atuin"
 		fi
