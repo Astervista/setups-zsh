@@ -60,7 +60,7 @@ function _zsb_git_done() {
 	(( fd == _zsb_git_fd )) || { zle -F $fd 2>/dev/null; return 0 }
 	out=$(command cat <&$fd)
 	zle -F $fd 2>/dev/null
-	exec {fd}<&- 2>/dev/null
+	{ exec {fd}<&- } 2>/dev/null
 	_zsb_git_fd=0
 	for line in ${(f)out}; do
 		case $line in
@@ -328,7 +328,7 @@ function _zsb_external() {
 function _zsb_draw_later() {
 	local fd=$1
 	zle -F $fd 2>/dev/null
-	exec {fd}<&- 2>/dev/null
+	{ exec {fd}<&- } 2>/dev/null
 	(( fd == _zsb_tick_fd )) && _zsb_tick_fd=0
 	_zsb_draw
 }
@@ -336,7 +336,7 @@ function _zsb_draw_later() {
 function _zsb_sync_later() {
 	local fd=$1
 	zle -F $fd 2>/dev/null
-	exec {fd}<&- 2>/dev/null
+	{ exec {fd}<&- } 2>/dev/null
 	(( fd == _zsb_sync_fd )) || return 0
 	_zsb_sync_fd=0
 	case $KEYMAP in (main|emacs|shift-select) ;; (*) return 0 ;; esac
@@ -391,7 +391,7 @@ function _zsb_line_finish() {
 	for fd in $_zsb_tick_fd $_zsb_sync_fd; do
 		(( fd )) || continue
 		zle -F $fd 2>/dev/null
-		exec {fd}<&- 2>/dev/null
+		{ exec {fd}<&- } 2>/dev/null
 	done
 	_zsb_tick_fd=0 _zsb_sync_fd=0
 }
