@@ -76,7 +76,9 @@ mkdir -p "$B/zsh"
 
 # Bundle layout (what install.sh expects):
 #   VERSION  init.zsh  config.zsh  zsh/plugins/...  atuin/config.toml  nvim/...  nvim.files
-cp src/zsh/init.zsh src/zsh/config.zsh "$B/"
+# init.zsh learns the base URL, for: shellkit update
+sed "s|@BASE_URL@|$URL|g" src/zsh/init.zsh >"$B/init.zsh"
+cp src/zsh/config.zsh "$B/"
 cp -R src/zsh/plugins "$B/zsh/"
 cp -R src/atuin "$B/atuin"
 cp -R src/nvim "$B/nvim"

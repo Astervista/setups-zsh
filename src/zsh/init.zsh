@@ -146,6 +146,8 @@ unfunction _shellkit_source
 #   shellkit name -for USER@HOST LABEL | -reset [USER@HOST] | -list
 #   shellkit symbol [SYMBOL|none]    symbol before the prompt arrow
 #   shellkit prompt on|off           the kit's prompt or your own
+#   shellkit update [-f] [OPTIONS]   update to the published version
+#                                    (OPTIONS go to the installer, e.g. --yes)
 #
 # Choices are saved in the settings file (config.zsh) and the status bar's
 # names file, and apply at once.
@@ -212,6 +214,44 @@ function _shellkit_symbol() {
 	_shellkit_prompt
 }
 
+# Where updates come from (filled in by the build).
+typeset -g _shellkit_url=${SHELLKIT_URL:-@BASE_URL@}
+
+function _shellkit_get() { # URL
+	if (( $+commands[curl] )); then command curl -fsSL --retry 2 $1
+	elif (( $+commands[wget] )); then command wget -qO- $1
+	else print -u2 "shellkit: need curl or wget"; return 1
+	fi
+}
+
+function _shellkit_update() {
+	local -i force=0
+	[[ $1 == (-f|--force) ]] && { force=1; shift }
+	local cur=$(<$SHELLKIT_HOME/VERSION 2>/dev/null) new
+	new=$(_shellkit_get $_shellkit_url/VERSION) && [[ -n $new ]] || {
+		print -u2 "shellkit: can't reach $_shellkit_url"; return 1
+	}
+	new=${new//[[:space:]]/}
+	if [[ $new == $cur ]] && (( ! force )); then
+		print "$SHELLKIT_NAME $cur is up to date (shellkit update -f reinstalls it)"
+		return 0
+	fi
+	print "Updating $SHELLKIT_NAME ${cur:-?} -> $new"
+	local tmp
+	tmp=$(mktemp "${TMPDIR:-/tmp}/shellkit-install.XXXXXX") || return 1
+	if ! _shellkit_get $_shellkit_url/install.sh >$tmp || [[ ! -s $tmp ]]; then
+		rm -f $tmp; print -u2 "shellkit: download failed: $_shellkit_url/install.sh"; return 1
+	fi
+	sh $tmp --name $SHELLKIT_NAME "$@"
+	local -i st=$?
+	rm -f $tmp
+	(( st )) && return st
+	local yn
+	read -q "yn?Reload this shell now? [y/N] " && { print; exec zsh }
+	print
+	print "Open a new terminal (or run: exec zsh) to use the new version."
+}
+
 function shellkit() {
 	emulate -L zsh
 	case $1 in
@@ -224,9 +264,11 @@ function shellkit() {
 				(*) print -u2 "usage: shellkit prompt on|off"; return 1 ;;
 			esac
 			_shellkit_prompt ;;
+		(update) shift; _shellkit_update "$@" ;;
 		(help|-h|--help)
 			print "usage: shellkit [name [LABEL|-for USER@HOST LABEL|-reset [USER@HOST]|-list]"
-			print "                | symbol [SYMBOL|none] | prompt on|off]"
+			print "                | symbol [SYMBOL|none] | prompt on|off"
+			print "                | update [-f] [installer options, e.g. --yes --no-nvim]]"
 			print "Settings: $_shellkit_config" ;;
 		('')
 			local c
@@ -237,12 +279,60 @@ function shellkit() {
 			print "  1  status bar name    $name"
 			print "  2  prompt symbol      ${shellkit_prompt_symbol:-none}"
 			print "  3  prompt             $prm"
-			read -r "c?Change [1-3, empty: nothing]: "
+			print "  4  update             from $_shellkit_url"
+			read -r "c?Change [1-4, empty: nothing]: "
 			case $c in
 				(1) _shellkit_name ;;
 				(2) _shellkit_symbol ;;
 				(3) if [[ ${shellkit_prompt:-0} == 1 ]]; then shellkit prompt off; else shellkit prompt on; fi ;;
+				(4) _shellkit_update ;;
 			esac ;;
 		(*) print -u2 "shellkit: unknown command '$1' (shellkit help)"; return 1 ;;
 	esac
 }
+
+# Tab completion for shellkit.
+function _shellkit_complete() {
+	local -a cmds=(
+		'name:status bar name for this user@host'
+		'symbol:symbol before the prompt arrow'
+		'prompt:use the kit'"'"'s prompt or your own'
+		'update:update to the published version'
+		'help:show usage'
+	)
+	if (( CURRENT == 2 )); then
+		_describe -t commands 'shellkit command' cmds
+		return
+	fi
+	local -a ids
+	case ${words[2]} in
+		(name)
+			if (( CURRENT == 3 )); then
+				local -a opts=('-for:name for another user@host' '-reset:back to user@host' '-list:list the names set')
+				_describe -t options 'option or new name' opts
+			elif [[ ${words[3]} == -(for|reset) ]] && (( CURRENT == 4 )); then
+				(( $+functions[_zsb_load_names] )) && { _zsb_load_names; ids=(${(k)_zsb_names} $_zsb_id) }
+				_wanted hosts expl 'user@host' compadd -- ${(u)ids}
+			fi ;;
+		(symbol)
+			(( CURRENT == 3 )) && _wanted symbols expl 'symbol' compadd -- none $_shellkit_symbols ;;
+		(prompt)
+			(( CURRENT == 3 )) && _wanted values expl 'prompt' compadd on off ;;
+		(update)
+			_arguments -s \
+				'(-f --force)'{-f,--force}'[reinstall even if up to date]' \
+				'(-y --yes)'{-y,--yes}'[don'"'"'t ask: accept the defaults]' \
+				'--no-packages[don'"'"'t install or upgrade programs]' \
+				'--no-nvim[don'"'"'t set up the Neovim configuration]' \
+				'(--no-nerd-font)--nerd-font[keep LazyVim'"'"'s Nerd Font icons]' \
+				'(--nerd-font)--no-nerd-font[plain-text icons]' \
+				'(--no-omz)--omz[install oh-my-zsh if missing]' \
+				'(--omz)--no-omz[don'"'"'t install oh-my-zsh]' \
+				'(--no-chsh)--chsh[make zsh the login shell]' \
+				'(--chsh)--no-chsh[don'"'"'t change the login shell]' \
+				'(--no-prompt)--prompt[use the kit'"'"'s prompt]' \
+				'(--prompt)--no-prompt[keep your own prompt]' \
+				'--symbol[symbol before the prompt arrow]:symbol:(none $_shellkit_symbols)' ;;
+	esac
+}
+(( $+functions[compdef] )) && compdef _shellkit_complete shellkit

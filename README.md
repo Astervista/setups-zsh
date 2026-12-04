@@ -44,7 +44,7 @@ With oh-my-zsh: if its `custom/plugins` folder already has copies of the kit's p
 
 ## Updating and removing
 
-Run the same `curl … | sh` again. It installs only what is missing or too old and updates the kit's files. A file you have changed is never overwritten: the new version is saved next to it as `FILE.astervista-shell-new`.
+Run `shellkit update` (it checks `BASE_URL/VERSION` and runs the published installer), or the same `curl … | sh` again. It installs only what is missing or too old and updates the kit's files. A file you have changed is never overwritten: the new version is saved next to it as `FILE.astervista-shell-new`.
 
 Remove with `curl -fsSL …/install.sh | sh -s -- --uninstall`. Programs, your settings and atuin history are kept.
 
@@ -52,7 +52,7 @@ Remove with `curl -fsSL …/install.sh | sh -s -- --uninstall`. Programs, your s
 
 ```
 src/readme.md              user readme (Markdown; @VERSION@ and @BASE_URL@ are filled in)
-src/zsh/init.zsh           loader sourced from .zshrc
+src/zsh/init.zsh           loader sourced from .zshrc, and the shellkit command (@BASE_URL@ is filled in)
 src/zsh/config.zsh         settings template
 src/zsh/plugins/           the kit's zsh plugins
 src/atuin/config.toml      default atuin settings

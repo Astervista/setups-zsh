@@ -27,12 +27,13 @@ curl -fsSL @BASE_URL@/install.sh | sh -s -- --yes
 | **Prompt** | `✪ ➜  folder`: arrow red after a failed command, git status is in the status bar. The symbol is chosen at install or with `shellkit symbol` (stars, flowers, emoji, your own or none) |
 | **Extras** | Suggestions while typing, syntax colours, coloured man pages, `vi` / `vim` open Neovim |
 
-Change the status bar name and the prompt symbol any time with **shellkit**:
+Change the status bar name and the prompt symbol, or update, any time with **shellkit** (Tab completes its commands and options):
 
 - `shellkit`: menu
 - `shellkit name "My laptop"`: status bar name for this user@host (`-for user@host NAME`, `-reset`, `-list`)
 - `shellkit symbol ✿`: symbol before the prompt arrow (`shellkit symbol` shows the choices, `none` removes it)
 - `shellkit prompt on` / `off`: the kit's prompt or your own
+- `shellkit update`: update to the latest version (`-f` reinstalls the same version; installer options pass through, e.g. `shellkit update --yes`)
 
 ## What you get in Neovim (LazyVim)
 
@@ -67,7 +68,7 @@ Change the status bar name and the prompt symbol any time with **shellkit**:
 
 ## Update and remove
 
-**Update:** run the install command again. Files you changed are kept; the new version is saved next to them as `FILE.astervista-shell-new`.
+**Update:** run `shellkit update`, or the install command again. Files you changed are kept; the new version is saved next to them as `FILE.astervista-shell-new`.
 
 **Remove:**
 

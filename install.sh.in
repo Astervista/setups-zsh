@@ -819,5 +819,5 @@ step "Done"
 if [ "$WARNINGS" -gt 0 ]; then info "$WARNINGS warning(s) above."; fi
 info "Open a new terminal (or run: exec zsh) to start using it."
 info "Settings: $(p "$CONF/config.zsh")"
-	info "Update:   run the same curl command again."
+	info "Update:   shellkit update (or run the same curl command again)"
 info "Remove:   curl -fsSL $KIT_URL/install.sh | sh -s -- --uninstall"
