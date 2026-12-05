@@ -20,6 +20,7 @@ typeset -ga _zsb_git=()
 # ---------------------------------------------------------------- data
 
 function _zsb_preexec() {
+	_zsb_cpr_lost=0
 	_zsb_start=$EPOCHREALTIME
 	_zsb_running=1
 }
@@ -280,28 +281,81 @@ function _zsb_layout() {
 	_zsb_maxrow=$row
 }
 
-# Find where the command line starts: park the cursor at offset 0 and ask the terminal.
+# Find where the command line starts: park the cursor at offset 0 and ask the
+# terminal (ESC[6n; it answers ESC[row;colR as if typed). Answers to earlier
+# queries that came late are read and dropped here; the latest one counts.
+# After 3 unanswered queries it stops asking until a late answer shows up
+# (see _zsb_cpr_late), so a slow terminal (e.g. just after the screen wakes)
+# isn't flooded with queries.
+typeset -gi _zsb_cpr_lost=0
 function _zsb_sync() {
 	emulate -L zsh
 	setopt extendedglob
-	local -i saved=$CURSOR
-	local c buf=
+	(( _zsb_cpr_lost >= 3 )) && return 1
+	local -i saved=$CURSOR want=$(( _zsb_cpr_lost + 1 )) got=0
+	local c buf= typed=
 	CURSOR=0
 	zle -R
 	print -n '\e[6n' > /dev/tty
 	while read -s -k 1 -t 0.5 c; do
 		buf+=$c
 		if [[ $buf == (#b)(*)$'\e['([0-9]##)';'([0-9]##)R ]]; then
-			[[ -n $match[1] ]] && zle -U -- "$match[1]"
+			typed+=$match[1] buf=
 			_zsb_r0=$match[2] _zsb_c0=$match[3]
-			CURSOR=$saved
-			_zsb_need_sync=0
-			return 0
+			(( ++got >= want )) && break
 		fi
 	done
-	[[ -n $buf ]] && zle -U -- "$buf"
+	typed+=$buf
 	CURSOR=$saved
+	# Keys typed meanwhile: plain characters go straight into the line (zle
+	# would read keys pushed back with zle -U only after the next keypress, out
+	# of order); anything else is pushed back.
+	if [[ -n $typed ]]; then
+		local head=${typed%%[^[:print:]]*}
+		LBUFFER+=$head
+		typed=${typed#$head}
+		[[ -n $typed ]] && zle -U -- "$typed"
+	fi
+	if (( got )); then
+		# Answers come in order: the last query was answered, so all were.
+		_zsb_cpr_lost=0 _zsb_need_sync=0
+		return 0
+	fi
+	_zsb_cpr_lost=want
 	return 1
+}
+
+# A position report that arrives after _zsb_sync stopped waiting reaches zle as
+# typed keys; without this zle beeps and inserts the tail (e.g. "6R"). Bound to
+# ESC [ 1..9, only where that sequence is otherwise unbound, so longer keys
+# (ESC[1;2D, ESC[3~, ...) still win.
+function _zsb_cpr_late() {
+	emulate -L zsh
+	setopt extendedglob
+	local c buf=${KEYS#$'\e['}
+	while [[ $buf == [0-9\;]# ]] && read -s -k 1 -t 0.2 c; do
+		buf+=$c
+	done
+	if [[ $buf == [0-9]##';'[0-9]##R ]]; then
+		# The terminal answers again: allow new queries.
+		(( _zsb_cpr_lost > 0 )) && (( _zsb_cpr_lost-- ))
+		return 0
+	fi
+	# Not a position report: beep like an unknown key, keep what followed it.
+	zle beep
+	[[ -n ${buf##[0-9;]#} ]] && zle -U -- "${buf##[0-9;]#}"
+	return 0
+}
+zle -N _zsb_cpr_late
+() {
+	local km d
+	for km in emacs viins shift-select; do
+		bindkey -l $km >/dev/null 2>&1 || continue
+		for d in {1..9}; do
+			[[ $(bindkey -M $km "\e[$d" 2>/dev/null) == *' 'undefined-key ]] &&
+				bindkey -M $km "\e[$d" _zsb_cpr_late
+		done
+	done
 }
 
 # Draw the bar if the command line leaves the last row free. Uses only what
